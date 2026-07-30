@@ -39,6 +39,11 @@
   #stage {
     position: relative;
     flex: 1; min-height: 0;
+    /* 악보 전체가 타점이다 — 더블탭 확대와 탭 하이라이트는 연타를 방해한다.
+       manipulation 은 핀치 확대만 남기고 더블탭 확대를 끈다. */
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+    user-select: none; -webkit-user-select: none;
   }
   #grid {
     width: 100%; height: 100%;
@@ -236,9 +241,12 @@
   .primaryIcon[disabled] { background: var(--ink); opacity: .22; }
   .primaryIcon[disabled]:hover { background: var(--ink); opacity: .22; }
 
-  /* 폭이 모자라면 덜 중요한 순서로 덜어낸다.
+  /* ── 폭 대응: 1단계 덜어내기 → 2단계 줄 접기 ────────
+     덜 중요한 순서로 덜어내다가, 그래도 모자라면(620px 이하) 줄을 늘린다.
      템포·난이도·판정 피드백과 트랜스포트는 어떤 폭에서도 남긴다 —
-     버튼이 사라지면 좁은 창에서 일시정지도 바로가기도 할 방법이 없어진다. */
+     버튼이 사라지면 좁은 창에서 일시정지도 바로가기도 할 방법이 없어진다.
+     쿼리는 900 → 780 → 620 → 430 순서로 둘 것. 뒤 규칙이 앞 규칙을 되돌리므로
+     (라벨 숨김 → 부활 → 재숨김) 순서가 곧 동작이다. */
   @media (max-width: 900px) { #hint { display: none; } }
   /* 좁아지면 '정중앙 고정'을 포기한다. flex:1 인 좌우 구역은 자기 내용의 최소 폭 아래로
      줄어들지 못해, 그대로 두면 설정 구역이 트랜스포트 위로 겹쳐 올라온다.
@@ -249,10 +257,29 @@
     #tempo label, #diffBox label { display: none; }
     #tempo input { width: clamp(48px, 11vw, 110px); }
   }
+  /* 여기서부터 2단계 — 덜어내기를 다 해도 모자라므로 줄을 늘린다.
+     #hud 는 flex:none 이고 악보(#stage)가 flex:1 로 남는 공간을 먹으므로 HUD 가 커져도 성립한다.
+     함정: 고정 height 를 그대로 두면 줄이 늘어도 overflow:hidden 에 잘린다 — min-height 로 바꾼다. */
   @media (max-width: 620px) {
-    #stageLabel { display: none; }
-    #hud { gap: 6px; padding: 0 6px; }
+    #hud {
+      flex-wrap: wrap; align-content: center;
+      height: auto; min-height: clamp(52px, 9vh, 76px);
+      padding: 7px 10px; gap: 6px; row-gap: 7px;
+    }
     .hudZone { gap: 8px; }
+    #hudStatus, #hudSettings { flex: 1 1 auto; }
+    /* flex-basis:100% 가 트랜스포트를 자기 줄로 밀어낸다. HUD 는 화면 맨 아래라
+       마지막 줄이 엄지에 가장 가깝다 — order 로 항상 끝에 둔다 */
+    /* 42/50px 버튼이 4px 간격으로 붙으면 손가락으로 옆 버튼을 누른다 — 간격도 함께 넓힌다 */
+    #hudTransport { order: 3; flex: 1 0 100%; gap: 16px; }
+    /* 줄이 생겨 자리가 났으니 780 에서 덜어낸 것을 되살린다.
+       좁은 화면일수록 화면이 빈약해지는 쪽으로 가서는 안 된다 */
+    #stageLabel { display: inline-flex; }
+    #tempo label, #diffBox label { display: inline; }
+    #tempo input { width: clamp(90px, 30vw, 200px); }
+    /* 이 폭은 사실상 손가락으로 누르는 화면이다 — 전용 줄이 생긴 만큼 타깃을 키운다 */
+    .iconBtn { width: 42px; height: 42px; }
+    .primaryIcon { width: 50px; height: 50px; }
     /* 자리를 미리 잡아두는 min-width 를 푼다. 폭이 흔들리는 편이 잘리는 것보다 낫다 */
     #phaseLabel, #feedback { min-width: 0; }
   }
@@ -260,6 +287,14 @@
     /* 스코어 스트립도 같은 규칙으로 덜어낸다 — 막대 위 % 라벨만 빼고
        막대 형태와 레벨 번호, 종합 숫자는 어떤 폭에서도 남긴다 */
     .scBar .pct { display: none; }
+  }
+  /* 세 줄 — 상태 / 설정 / 트랜스포트. 각 줄이 전체 폭을 쓰므로 가운데 정렬이 자연스럽다 */
+  @media (max-width: 430px) {
+    #hudStatus, #hudSettings { flex: 1 0 100%; justify-content: center; }
+    /* 상태 줄은 안에서도 접히게 둔다. 360px 에서 「1단계 3/12 · 데모 2/2 — 잘 들어보세요 · MISS」가
+       한 줄을 꽉 채우므로, 더 좁은 화면(320px 등)에서는 판정 표시가 잘리는 대신 아래로 내려간다 */
+    #hudStatus { flex-wrap: wrap; row-gap: 2px; }
+    #tempo label, #diffBox label { display: none; }
   }
 
   /* ── 바로가기 모달 ─────────────────────────────────
@@ -893,11 +928,20 @@ let dots = [];             // [{ el, beat }] — 진행 바 타점 표시 (판�
 let lastBarBeat = -1;      // 타점 통과 감지를 위한 직전 프레임의 마디 내 위치
 let lastMissTime = -Infinity;  // 직전에 Miss 로 확정된 음표의 목표 시각 (늦은 입력 흡수용)
 let lastMissWin = null;        // 그 음표의 판정 창. 흡수 범위가 레벨마다 다르므로 함께 들고 있는다
-// 결과 화면에서 스페이스바가 다시 먹히는 시각. 판정이 아니라 UI 잠금이지만 기준 시각은
+// 결과 화면에서 입력이 다시 먹히는 시각. 판정이 아니라 UI 잠금이지만 기준 시각은
 // 다른 곳과 같이 AudioContext.currentTime 을 쓴다.
 const RESULT_ARM_SEC = 0.35;
 let spaceArmAt = 0;
 
+/* 누르는 방법을 화면에 적을 때 쓰는 문구. 키보드가 없는 기기에 SPACE BAR 라 적어두면
+   없는 기능을 안내하는 셈이다 — 「숨은 단축키는 없는 기능과 같다」의 연장이다. */
+const COARSE = matchMedia('(pointer: coarse)').matches;
+const PRESS_LABEL = COARSE ? '탭하여' : 'SPACE BAR';   // 버튼 라벨 앞머리
+const PRESS_HINT  = COARSE ? '화면을 탭해 리듬을 치세요' : '스페이스바로 리듬을 치세요';
+// 받침 유무로 조사가 갈리므로(스페이스바「로」 / 화면 탭「으로」) 조사까지 문구에 담는다
+const PRESS_BY    = COARSE ? '<b>화면 탭</b>으로' : '<b>스페이스바</b>로';
+
+const $stage = document.getElementById('stage');
 const $grid = document.getElementById('grid');
 const $overlay = document.getElementById('overlay');
 const $phase = document.getElementById('phaseLabel');
@@ -1209,15 +1253,14 @@ function flash(i, kind) {
   setTimeout(() => el.classList.remove(cls), 220);
 }
 
-/* 스페이스바 하나가 흐름 전체를 관통한다 — 연주하던 손이 마우스로 갈 일이 없어야
+/* 누르는 동작 하나가 흐름 전체를 관통한다 — 연주하던 손이 버튼을 겨냥하러 갈 일이 없어야
    레벨 경계에서 박자감이 끊기지 않는다. 상태별로 하는 일만 다르다.
-   진행 로직은 버튼의 click() 을 그대로 불러 마우스 경로와 한 벌로 유지한다. */
-document.addEventListener('keydown', e => {
-  if (e.code === 'Escape' && jumpOpen) { closeJump(); return; }
-  if (e.code !== 'Space') return;
-  e.preventDefault();               // 스페이스 스크롤 차단
-  if (e.repeat) return;             // 키 반복 무시
-  // 멈춘 화면에는 겨냥할 음표가 없고, 모달이 열려 있으면 판정용 키가 칩을 눌러
+   진행 로직은 버튼의 click() 을 그대로 불러 마우스 경로와 한 벌로 유지한다.
+
+   입력 경로는 둘(키보드·포인터)이지만 동작은 이 함수 하나뿐이다. 두 벌로 갈라지면
+   어느 한쪽에서만 나는 버그가 생긴다. */
+function pressInput() {
+  // 멈춘 화면에는 겨냥할 음표가 없고, 모달이 열려 있으면 판정용 입력이 칩을 눌러
   // 의도하지 않은 이동을 일으킨다. 둘 다 삼킨다.
   if (paused || jumpOpen) return;
   if (state === S.PLAY)  { handleHit(audio.currentTime); return; }
@@ -1234,6 +1277,24 @@ document.addEventListener('keydown', e => {
   if (state === S.RESULT && audio && audio.currentTime >= spaceArmAt) {
     document.getElementById('btnNext')?.click();
   }
+}
+
+document.addEventListener('keydown', e => {
+  if (e.code === 'Escape' && jumpOpen) { closeJump(); return; }
+  if (e.code !== 'Space') return;
+  e.preventDefault();               // 스페이스 스크롤 차단
+  if (e.repeat) return;             // 키 반복 무시
+  pressInput();
+});
+
+/* 악보 영역 전체가 타점이다 — 작은 버튼을 겨냥하는 동작은 박자를 맞추는 동작과 양립하지
+   않는다. HUD 와 바로가기 모달은 #stage 밖이라 저절로 빠진다.
+   포인터 종류는 가리지 않는다 (터치·펜·마우스 모두 같은 입력). */
+$stage.addEventListener('pointerdown', e => {
+  // 오버레이 버튼 위의 탭은 그 버튼이 처리한다. 여기서 한 번 더 세면 두 번 눌린다.
+  if (e.target.closest('button, input, select, a, label')) return;
+  e.preventDefault();               // 합성 마우스 이벤트·텍스트 선택 차단
+  pressInput();
 });
 
 /* =====================================================================
@@ -1344,8 +1405,8 @@ function showReady() {
   $overlay.innerHTML = `
     <h1>rhythmGod</h1>
     <p>사분면을 좌상 → 우상 → 좌하 → 우하 순으로 읽습니다.<br>
-       리듬을 <b>두 번</b> 들려준 뒤, 이어지는 <b>두 마디</b>를 <b>스페이스바</b>로 직접 쳐보세요.</p>
-    <div class="btnRow"><button class="primary" id="btnStart">${rg.autoplay ? '자동연주 시작' : '<b>SPACE BAR</b> 시작'}</button></div>`;
+       리듬을 <b>두 번</b> 들려준 뒤, 이어지는 <b>두 마디</b>를 ${PRESS_BY} 직접 쳐보세요.</p>
+    <div class="btnRow"><button class="primary" id="btnStart">${rg.autoplay ? '자동연주 시작' : `<b>${PRESS_LABEL}</b> 시작`}</button></div>`;
   // 함수를 그대로 넘기면 MouseEvent 가 fromLevel 인자로 들어간다 — 반드시 감싼다
   document.getElementById('btnStart').onclick = () => startSession();
 }
@@ -1405,7 +1466,7 @@ function showStageResult() {
     </div>
     <div id="totals">Perfect ${sum('perfect')} · Good ${sum('good')} · Miss ${sum('miss')} · 오타 ${sum('extra')}</div>
     <div class="btnRow">
-      <button class="primary" id="btnNext"><b>SPACE BAR</b> ${isLast ? '처음으로' : '다음단계'}</button>
+      <button class="primary" id="btnNext"><b>${PRESS_LABEL}</b> ${isLast ? '처음으로' : '다음단계'}</button>
       <button id="btnRetry">다시하기</button>
     </div>`;
   // 다시하기는 같은 단계의 1레벨부터다 (startSession 이 levelIdx 를 0으로 되돌린다)
@@ -1472,6 +1533,9 @@ $difficulty.addEventListener('change', () => {
 });
 
 /* ── 시작 ───────────────────────────────────────────── */
+// HUD 힌트는 기기에 실제로 있는 입력 방법만 알린다 (HTML 의 기본값은 키보드 기준)
+document.getElementById('hint').textContent = PRESS_HINT;
+
 if (!stages.length) {
   $overlay.className = '';
   $overlay.innerHTML = '<h1>단계가 없습니다</h1><p>콘솔의 검증 경고를 확인하세요.</p>';
