@@ -1,0 +1,1505 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>rhythmGod — 리듬 읽기 연습</title>
+<style>
+  :root {
+    --ink: #1a1a1a;
+    --paper: #ffffff;
+    --highlight: #f7ea9a;
+    --hud-bg: #d8d5cf;
+    /* 결과 화면 점수 구간 색. 새로 만든 색이 아니라 위의 판정 플래시 색·highlight 에서
+       색상(hue)만 물려받고 채도·명도를 한 단계 깊게 내린 값이다 — 플래시 색은 칸 전체를
+       덮는 용도라 옅어서, 30px 남짓한 막대에 그대로 쓰면 넷이 서로 구분되지 않는다.
+       네 색의 명도는 서로 비슷하게 맞춰 어느 하나가 튀지 않게 했다. */
+    --sc-great: #78ba85;   /* 90 이상 ← flash-perfect */
+    --sc-good:  #7da4ce;   /* 70 이상 ← flash-good */
+    --sc-mid:   #e9d667;   /* 30 이상 ← highlight */
+    --sc-bad:   #d27979;   /* 30 미만 ← flash-miss */
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; height: 100%;
+    background: var(--hud-bg);
+    font-family: system-ui, -apple-system, 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif;
+    color: var(--ink);
+    overflow: hidden;
+  }
+  /* 악보가 남는 공간을 전부 먹고, 아래에 고정 높이 회색 HUD 띠가 붙는다 */
+  #app {
+    height: 100%;
+    display: flex; flex-direction: column;
+  }
+
+  /* ── 악보 무대 ─────────────────────────────────────── */
+  /* 창 전체를 채우는 것이 목적이므로 고정 종횡비를 걸지 않는다.
+     min-height:0 이 없으면 그리드가 HUD를 밀어내고 화면 밖으로 나간다. */
+  #stage {
+    position: relative;
+    flex: 1; min-height: 0;
+  }
+  #grid {
+    width: 100%; height: 100%;
+    display: grid;
+    /* minmax(0, 1fr) 필수 — 1fr의 기본 min-height:auto는 SVG의 고유 종횡비에
+       막혀 줄어들지 못하고, 행이 부풀어 아래 두 칸이 화면 밖으로 밀려난다. */
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 9px;
+    background: var(--ink);
+    border: 9px solid var(--ink);
+  }
+  .cell {
+    position: relative;
+    min-width: 0; min-height: 0; overflow: hidden;
+    background: var(--paper);
+    display: flex; align-items: center; justify-content: center;
+    transition: background-color .12s ease;
+  }
+  /* 현재 박 하이라이트 — 이미지처럼 노란 안쪽 테두리 */
+  .cell::after {
+    content: ''; position: absolute; inset: 0;
+    box-shadow: inset 0 0 0 0 var(--highlight);
+    transition: box-shadow .07s ease;
+    pointer-events: none;
+  }
+  .cell.active::after { box-shadow: inset 0 0 0 14px var(--highlight); }
+  .cell svg { width: 100%; height: 100%; display: block; }
+
+  .cell.flash-perfect { background: #d6f2d9; }
+  .cell.flash-good    { background: #dfeaf8; }
+  .cell.flash-miss    { background: #f7dcdc; }
+  .cell.flash-extra   { background: #f0e2f5; }
+
+  /* ── 진행 바 (= HUD 구분선 겸용) ────────────────────── */
+  /* 두께·색이 원래 구분선과 같아 평소엔 그냥 선으로 보인다.
+     주 신호는 칸 하이라이트이고 이 바는 어디까지나 보조다. */
+  #progress {
+    flex: none;
+    position: relative;
+    height: 3px;
+    background: var(--ink);
+  }
+  /* 마디 안 현재 위치 — 칸 하이라이트가 알려주지 못하는 '박 안 어디쯤'을 메운다 */
+  #progressFill {
+    position: absolute; left: 0; top: 0; height: 100%; width: 0;
+    background: var(--highlight);
+  }
+  /* 스페이스바를 눌러야 하는 지점 */
+  /* 3px 검은 선 위에 놓이므로 흰 속 + 얇은 검정 테두리로는 선과 뭉개져 형태가 안 읽힌다.
+     두꺼운 노란 테두리 + 검은 속으로 바꿔 선 위에서도 원으로 보이게 한다. */
+  .beatDot {
+    position: absolute; top: 50%;
+    width: 14px; height: 14px; border-radius: 50%;
+    transform: translate(-50%, -50%);
+    background: var(--ink); border: 4px solid var(--highlight);
+    opacity: .55;
+    transition: opacity .18s ease, background-color .18s ease, transform .18s ease;
+  }
+  .beatDot.hit {
+    opacity: 1; background: var(--highlight);
+    transform: translate(-50%, -50%) scale(1.35);
+    transition-duration: .04s;
+  }
+
+  /* ── 오버레이 (시작 / 결과) ─────────────────────────── */
+  #overlay {
+    position: absolute; inset: 0; z-index: 4;
+    display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 18px;
+    background: rgba(255,255,255,.86);
+    text-align: center;
+  }
+  #overlay.hidden { display: none; }
+  #overlay.transparent { background: none; pointer-events: none; }
+  #overlay h1 { margin: 0; font-size: clamp(22px, 3.4vw, 42px); }
+  #overlay p  { margin: 0; font-size: clamp(13px, 1.5vw, 18px); color: #555; line-height: 1.7; }
+  /* 라벨에 SPACE BAR 가 붙어 길어졌다. 가로로 두면 좁은 폭에서 버튼 안 글자가 줄바꿈되므로
+     세로 1열로 쌓고, stretch 로 두 버튼 폭을 넓은 쪽에 맞춘다 */
+  .btnRow { display: flex; flex-direction: column; align-items: stretch; gap: 10px; }
+  button {
+    font: inherit; font-size: clamp(14px, 1.6vw, 19px);
+    padding: 12px 30px; border: 3px solid var(--ink);
+    background: var(--paper); color: var(--ink);
+    cursor: pointer; border-radius: 2px;
+  }
+  button:hover { background: var(--highlight); }
+  /* 라벨 안의 SPACE BAR — 키로도 된다는 표시 */
+  button b { font-weight: 800; }
+  button.primary { background: var(--ink); color: var(--paper); }
+  button.primary:hover { background: #444; }
+
+  /* 레벨별 점수 — 숫자를 열두 줄로 나열하면 전부 같은 무게라 「어느 레벨이 약한가」가
+     보이지 않는다. 높이가 곧 정확도인 막대로 그려 읽지 않고 보게 한다.
+     막대는 고정폭이 아니다 — 단계마다 레벨 수가 다르므로 개수에 맞춰 늘고 줄어야 한다. */
+  #scoreStrip {
+    display: flex; align-items: flex-end; gap: clamp(3px, .8vw, 8px);
+    /* 막대 높이 차이가 이 화면의 정보 전부다. 너무 낮으면 90과 100이 구분되지 않는다 */
+    height: clamp(96px, 22vh, 168px);
+    width: min(92vw, 640px);
+  }
+  .scBar { flex: 1; min-width: 12px; height: 100%;
+    display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 4px; }
+  .scBar .pct { font-size: clamp(9px, 1vw, 11px); color: #7c7973; font-variant-numeric: tabular-nums; }
+  .scBar .track { width: 100%; flex: 1; background: var(--hud-bg); display: flex; align-items: flex-end; }
+  /* 채움 위 잉크 캡 — 악보의 굵은 잉크 조형과 이어 붙인다 */
+  .scBar .fill { width: 100%; border-top: 2px solid var(--ink); }
+  .scBar .no { font-size: clamp(9px, 1vw, 11px); color: #7c7973; font-variant-numeric: tabular-nums; }
+  /* 색만으로 구분하지 않는다 — 색각 이상이나 흑백 출력에서도 높이와 숫자가 남는다 */
+  .sc-great .fill { background: var(--sc-great); }
+  .sc-good  .fill { background: var(--sc-good); }
+  .sc-mid   .fill { background: var(--sc-mid); }
+  .sc-bad   .fill { background: var(--sc-bad); }
+
+  #totals { font-size: clamp(12px, 1.4vw, 16px); color: #555; font-variant-numeric: tabular-nums; }
+  /* 종합 숫자도 막대와 같은 구간 색을 쓴다. 그래서 별도 범례가 필요 없다. */
+  #accuracy { font-size: clamp(30px, 5vw, 58px); font-weight: 700; line-height: 1; }
+  #accuracy.sc-great { color: var(--sc-great); }
+  #accuracy.sc-good  { color: var(--sc-good); }
+  #accuracy.sc-mid   { color: var(--sc-mid); }
+  #accuracy.sc-bad   { color: var(--sc-bad); }
+
+  /* ── 하단 HUD ─────────────────────────────────────── */
+  #hud {
+    flex: none;
+    width: 100%;
+    background: var(--hud-bg);
+    padding: 0 clamp(10px, 1.6vw, 20px);
+    height: clamp(52px, 9vh, 76px);
+    display: flex; align-items: center; gap: clamp(8px, 1.6vw, 20px);
+    font-size: clamp(11px, 1.4vh, 16px);
+    overflow: hidden;
+  }
+  /* 세 구역 모두 flex:1 — space-between 만으로 가르면 좌우 내용 길이가 변할 때
+     (판정 피드백이 켜지고 꺼질 때마다) 가운데 트랜스포트가 좌우로 흔들린다.
+     손이 찾아가는 자리이므로 폭과 무관하게 정중앙에 고정되어야 한다. */
+  .hudZone { flex: 1; min-width: 0; display: flex; align-items: center; gap: clamp(8px, 1.8vw, 26px); }
+  #hudTransport { flex: none; justify-content: center; gap: clamp(4px, 1vw, 10px); }
+  #hudSettings  { justify-content: flex-end; }
+  /* 두 조각 사이 간격은 em 으로 좁게 — .hudZone 의 gap(최대 26px)은 성격이 다른
+     항목을 가르는 간격이라 한 항목 안에 쓰기엔 너무 넓다 */
+  #stageLabel {
+    font-family: 'Nanum Myeongjo', 'Apple SD Gothic Neo', serif;
+    letter-spacing: .1em; color: #5b5852;
+    display: inline-flex; align-items: baseline; gap: .55em;
+  }
+  /* <b> 의 기본 볼드를 끈다. 판정 피드백·페이즈가 이미 700 을 쓰고 있어
+     읽기 전용 위치 표시가 그보다 세면 시선 순서가 뒤집힌다 */
+  #stageNo { font-weight: inherit; }
+  /* 레벨이 넘어갈 때 숫자 폭이 흔들리지 않게 고정폭 숫자를 쓰고, 보조 정보라 한 단계 눌러 둔다 */
+  #stageProg { font-variant-numeric: tabular-nums; opacity: .75; }
+  #phaseLabel { font-weight: 700; min-width: 6em; }
+  #feedback { min-width: 7em; font-weight: 700; }
+  #feedback.perfect { color: #1f7a35; }
+  #feedback.good    { color: #1d5aa8; }
+  #feedback.miss    { color: #b02525; }
+  #feedback.extra   { color: #7d3fa0; }
+  /* HUD 항목이 늘어 좁은 폭에서 라벨이 세로로 쪼개지므로 줄바꿈을 막고
+     대신 슬라이더가 줄어들게 한다 */
+  #hud span, #hud label { white-space: nowrap; }
+  #tempo { display: flex; align-items: center; gap: 8px; }
+  #tempo input { width: clamp(70px, 14vw, 160px); min-width: 0; }
+  #diffBox { display: flex; align-items: center; gap: 8px; }
+  #diffBox select { font: inherit; font-size: inherit; }
+  #hint { color: #777; }
+
+  /* ── 트랜스포트 아이콘 버튼 ─────────────────────────
+     오버레이 버튼은 3px 테두리로 화면을 점유하지만, HUD 는 악보를 보는 동안 시야 밖에
+     있어야 하는 보조 UI 다. 그래서 배경도 테두리도 없는 고스트 버튼으로 눌러 둔다.
+     전역 button 규칙(3px 테두리 · hover 노란 배경) 뒤에 두어 전부 덮어쓴다. */
+  .iconBtn {
+    flex: none;
+    width: clamp(30px, 5.5vh, 36px); height: clamp(30px, 5.5vh, 36px);
+    padding: 0; border: 0; border-radius: 10px;
+    background: transparent; color: var(--ink);
+    display: flex; align-items: center; justify-content: center;
+    opacity: .55;
+    transition: background-color .12s ease, opacity .12s ease, transform .08s ease;
+  }
+  /* display:flex 가 UA 의 [hidden]{display:none} 을 이기므로 직접 되돌린다 */
+  .iconBtn[hidden] { display: none; }
+  .iconBtn svg { width: 62%; height: 62%; display: block; }
+  .iconBtn:hover { background: rgba(26,26,26,.09); opacity: 1; }
+  .iconBtn:active { transform: scale(.94); }
+  .iconBtn:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; opacity: 1; }
+  .iconBtn[disabled] { opacity: .22; cursor: default; }
+  .iconBtn[disabled]:hover { background: transparent; opacity: .22; }
+  /* 재생·일시정지만 채운 원 — 트랜스포트의 시선 중심 */
+  .primaryIcon {
+    width: clamp(34px, 6.5vh, 42px); height: clamp(34px, 6.5vh, 42px);
+    border-radius: 50%; background: var(--ink); color: var(--paper); opacity: 1;
+  }
+  .primaryIcon svg { width: 56%; height: 56%; }
+  .primaryIcon:hover { background: #333; }
+  .primaryIcon[disabled] { background: var(--ink); opacity: .22; }
+  .primaryIcon[disabled]:hover { background: var(--ink); opacity: .22; }
+
+  /* 폭이 모자라면 덜 중요한 순서로 덜어낸다.
+     템포·난이도·판정 피드백과 트랜스포트는 어떤 폭에서도 남긴다 —
+     버튼이 사라지면 좁은 창에서 일시정지도 바로가기도 할 방법이 없어진다. */
+  @media (max-width: 900px) { #hint { display: none; } }
+  /* 좁아지면 '정중앙 고정'을 포기한다. flex:1 인 좌우 구역은 자기 내용의 최소 폭 아래로
+     줄어들지 못해, 그대로 두면 설정 구역이 트랜스포트 위로 겹쳐 올라온다.
+     정확한 중앙보다 겹치지 않는 것이 먼저다. */
+  @media (max-width: 780px) {
+    #hud { justify-content: space-between; }
+    .hudZone { flex: 0 1 auto; }
+    #tempo label, #diffBox label { display: none; }
+    #tempo input { width: clamp(48px, 11vw, 110px); }
+  }
+  @media (max-width: 620px) {
+    #stageLabel { display: none; }
+    #hud { gap: 6px; padding: 0 6px; }
+    .hudZone { gap: 8px; }
+    /* 자리를 미리 잡아두는 min-width 를 푼다. 폭이 흔들리는 편이 잘리는 것보다 낫다 */
+    #phaseLabel, #feedback { min-width: 0; }
+  }
+  @media (max-width: 460px) {
+    /* 스코어 스트립도 같은 규칙으로 덜어낸다 — 막대 위 % 라벨만 빼고
+       막대 형태와 레벨 번호, 종합 숫자는 어떤 폭에서도 남긴다 */
+    .scBar .pct { display: none; }
+  }
+
+  /* ── 바로가기 모달 ─────────────────────────────────
+     HUD 아이콘과 달리 화면을 점유하는 주 UI 이므로 오버레이와 같은 3px 무게로 그린다 */
+  #jumpModal {
+    position: fixed; inset: 0; z-index: 10;
+    display: flex; align-items: center; justify-content: center;
+    padding: 4vh 4vw;
+    background: rgba(26,26,26,.55);
+  }
+  #jumpModal[hidden] { display: none; }
+  #jumpCard {
+    background: var(--paper); border: 3px solid var(--ink); border-radius: 2px;
+    width: min(660px, 100%); max-height: 84vh; overflow: auto;
+    padding: clamp(14px, 2.4vw, 24px);
+  }
+  #jumpHead { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  #jumpHead h2 { margin: 0; font-size: clamp(17px, 2.2vw, 23px); letter-spacing: .02em; }
+  #jumpNote { margin: 6px 0 18px; font-size: clamp(11px, 1.3vw, 13px); color: #777; line-height: 1.6; }
+  .jumpStage { margin-bottom: 16px; }
+  .jumpStage:last-child { margin-bottom: 0; }
+  .jumpStageName {
+    font-family: 'Nanum Myeongjo', 'Apple SD Gothic Neo', serif;
+    font-size: clamp(11px, 1.3vw, 13px); letter-spacing: .1em; color: #5b5852;
+    margin-bottom: 7px;
+  }
+  .jumpLevels { display: grid; grid-template-columns: repeat(auto-fit, minmax(58px, 1fr)); gap: 6px; }
+  .jumpChip {
+    font: inherit; font-size: clamp(11px, 1.4vw, 14px);
+    padding: 9px 4px; border: 0; border-radius: 8px;
+    background: #efece6; color: var(--ink);
+    font-variant-numeric: tabular-nums;
+    transition: background-color .12s ease, transform .08s ease;
+  }
+  .jumpChip:hover { background: var(--highlight); }
+  .jumpChip:active { transform: scale(.95); }
+  .jumpChip:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+  /* 어디에 있었는지 모른 채 고르면 되돌아올 수 없다 */
+  .jumpChip.current { background: var(--highlight); box-shadow: inset 0 0 0 2px var(--ink); font-weight: 700; }
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="stage">
+    <div id="grid"></div>
+    <div id="overlay"></div>
+  </div>
+  <!-- 악보와 HUD의 구분선이자 진행 바. .beatDot 은 drawScore() 가 만든다 -->
+  <div id="progress"><div id="progressFill"></div></div>
+  <!-- HUD 는 성격이 다른 세 종류를 담는다 — 읽는 것 / 누르는 것 / 맞추는 것.
+       세 구역 모두 flex:1 이고 가운데만 center 라 좌우 길이가 변해도 트랜스포트가 흔들리지 않는다 -->
+  <div id="hud">
+    <div class="hudZone" id="hudStatus">
+      <!-- 단계는 명사로, 진행은 분수로 — 한 문자열에 붙이면 어느 둘이 분수 관계인지 안 읽힌다 -->
+      <span id="stageLabel"><b id="stageNo">1단계</b><span id="stageProg">1/12</span></span>
+      <span id="phaseLabel">준비</span>
+      <span id="feedback"></span>
+    </div>
+    <div class="hudZone" id="hudTransport">
+      <button class="iconBtn" id="btnRestart" type="button" title="다시하기 (현재 단계 1레벨부터)" aria-label="다시하기">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M20 12a8 8 0 1 1-2.6-5.9" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
+          <path d="M20 3.5V9h-5.5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+      </button>
+      <!-- 재생·일시정지는 같은 자리를 쓰고 배타적으로 노출된다 -->
+      <button class="iconBtn primaryIcon" id="btnPlay" type="button" title="재생" aria-label="재생">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8.5 5.2 18.5 12l-10 6.8z" fill="currentColor"/></svg>
+      </button>
+      <button class="iconBtn primaryIcon" id="btnPause" type="button" title="일시정지" aria-label="일시정지" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="5.5" width="3.2" height="13" rx="1.1" fill="currentColor"/><rect x="12.8" y="5.5" width="3.2" height="13" rx="1.1" fill="currentColor"/></svg>
+      </button>
+      <button class="iconBtn" id="btnJump" type="button" title="바로가기 (단계·레벨 선택)" aria-label="바로가기">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <g fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+            <path d="M4 7h16M4 12h16M4 17h10"/>
+          </g>
+        </svg>
+      </button>
+    </div>
+    <div class="hudZone" id="hudSettings">
+      <span id="tempo">
+        <label for="bpm">템포</label>
+        <!-- value 는 스크립트 실행 전의 표시용일 뿐, 실제 기준은 DEFAULT_BPM 이다 -->
+        <input id="bpm" type="range" min="40" max="160" step="5" value="80">
+        <span id="bpmVal">80</span> BPM
+      </span>
+      <span id="diffBox">
+        <label for="difficulty">난이도</label>
+        <select id="difficulty">
+          <option value="easy" selected>쉬움</option>
+          <option value="normal">보통</option>
+          <option value="hard">어려움</option>
+        </select>
+      </span>
+      <span id="hint">스페이스바로 리듬을 치세요</span>
+    </div>
+  </div>
+</div>
+
+<!-- 바로가기 모달 — 목록은 검증을 통과한 stages 로 스크립트가 만든다 -->
+<div id="jumpModal" hidden role="dialog" aria-modal="true" aria-labelledby="jumpTitle">
+  <div id="jumpCard">
+    <div id="jumpHead">
+      <h2 id="jumpTitle">바로가기</h2>
+      <button class="iconBtn" id="btnJumpClose" type="button" title="닫기 (Esc)" aria-label="닫기">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg>
+      </button>
+    </div>
+    <p id="jumpNote">고른 레벨부터 그 단계 끝까지 이어집니다. 이동 후에는 일시정지 상태이니 <b>재생</b>을 누르세요.</p>
+    <div id="jumpBody"></div>
+  </div>
+</div>
+
+<script>
+/* =====================================================================
+   단계·레벨 데이터 — 여기를 편집하세요
+   포맷 설명: docs/level-format.md
+   길이 w=온 h=2분 q=4분 e=8분 s=16분 / 뒤에 r=쉼표, .=점 / (…)=셋잇단
+   한 마디의 박 합계는 반드시 4
+
+   한 단계는 여러 레벨로 이루어지고, 레벨 번호는 levels 배열 순서로 자동 부여된다
+   (첫 항목이 1-1). 단계마다 레벨 개수가 달라도 된다.
+   템포는 여기서 정하지 않는다 — DEFAULT_BPM 에서 시작해 사용자가 슬라이더로 정한 값을 쓴다.
+   ===================================================================== */
+const STAGES = [
+  { stage: 1, title: '초심자', levels: [
+    'q qr qr qr',                    // 1-1
+    'q qr q qr',                     // 1-2
+    'q q q qr',                      // 1-3
+    'q q q q',                       // 1-4
+    'q q qr q',                      // 1-5
+    'q qr q q',                      // 1-6
+    'q q q q',                       // 1-7
+    'q qr q qr',                     // 1-8
+    'qr q q q',                      // 1-9
+    'q qr qr q',                     // 1-10
+    'qr q qr q',                     // 1-11
+    'qr q q q',                      // 1-12
+  ]},
+  { stage: 2, title: '하수', levels: [
+    'q qr q qr',                     // 2-1
+    'q q e e q',                     // 2-2
+    'e e q q q',                     // 2-3
+    'q e e e e q',                   // 2-4
+    'e e e e q q',                   // 2-5
+    'e e qr e e q',                  // 2-6
+    'q qr e e e e',                  // 2-7
+    'q e e q e e',                   // 2-8
+    'qr q er e q',                   // 2-9
+    'er e q q q',                    // 2-10
+    'er e er e er e er e',           // 2-11
+    'e e er e er e q',               // 2-12
+  ]},
+  { stage: 3, title: '중수', levels: [
+    'q q e e q',                     // 3-1
+    'q e. s q q',                    // 3-2
+    'q q e. s q',                    // 3-3
+    'q e. s q q',                    // 3-4
+    'q er e s s s sr q',             // 3-5
+    'e. s e. s e. s q',              // 3-6
+    'e e e e s s s sr q',            // 3-7
+    'qr e e e. s e e',               // 3-8
+    'e e er e e. s q',               // 3-9
+    'e. s e e e. s q',               // 3-10
+    's s s sr q e. s q',             // 3-11
+    'e e e. s e s s q',              // 3-12
+  ]},
+  { stage: 4, title: '고수', levels: [
+    'q q (e e e) q',                 // 4-1
+    'e e q e. s q',                  // 4-2
+    'e. s e e e. s q',               // 4-3
+    'q (e e e) qr q',                // 4-4
+    'er e er e e. s q',              // 4-5
+    '(e e e) q (e e e) q',           // 4-6
+    'e e (e e e) e. s q',            // 4-7
+    'er e qr er e qr',               // 4-8
+    'q q e. s e e',                  // 4-9
+    'q s s s s e. s q',              // 4-10
+    'e s s q e. s q',                // 4-11
+    '(e e e) (e e e) (e e e) q',     // 4-12
+  ]},
+  { stage: 5, title: '천상계', levels: [
+    'e. s e e e e q',                // 5-1
+    'q (e e e) e. s q',              // 5-2
+    'er s s er e e s s qr',          // 5-3
+    's s s sr e. s e. s q',          // 5-4
+    'e e e e s e s q',               // 5-5
+    's s er s s er s s s s e e',     // 5-6
+    'e s s e s s e e q',             // 5-7
+    'er e s e s er e q',             // 5-8
+    'q s e s s e s q',               // 5-9
+    's s er (e e e) e. s q',         // 5-10
+    'e e sr e s e. s q',             // 5-11
+    's s s s s s s s s s s s e e',   // 5-12
+  ]},
+];
+
+/* =====================================================================
+   1. 패턴 파서
+   ===================================================================== */
+const BASE_BEATS = { w: 4, h: 2, q: 1, e: 0.5, s: 0.25 };
+const TOKEN_RE = /\(|\)|[whqes]r?\.?/g;
+const EPS = 1e-6;
+const BEATS_PER_MEASURE = 4;
+const DEMO_REPEATS = 2;      // 데모를 두 마디 들려준 뒤 세 번째 마디부터 테스트다
+// 테스트도 두 마디. 한 마디뿐이면 흐름을 놓쳤을 때 만회할 기회가 없고 판정 표본도 너무 적다.
+const PLAY_REPEATS = 2;
+
+/**
+ * 패턴 문자열을 음표 이벤트 배열로 변환한다.
+ * @returns {{events: Array, total: number, error: string|null}}
+ *   events 원소: { base, rest, dotted, dur, beat, tuplet }
+ */
+function parsePattern(pattern) {
+  // 토큰으로 인식되지 않는 문자가 남으면 오타로 본다
+  const leftover = pattern.replace(TOKEN_RE, '').trim();
+  if (leftover) return { events: [], total: 0, error: `알 수 없는 토큰: "${leftover}"` };
+
+  const tokens = pattern.match(TOKEN_RE) || [];
+  const events = [];
+  let group = null;      // 셋잇단 괄호 안에서 모으는 버퍼
+  let groupId = 0;
+
+  for (const tk of tokens) {
+    if (tk === '(') {
+      if (group) return { events: [], total: 0, error: '괄호를 중첩할 수 없습니다' };
+      group = []; groupId++;
+      continue;
+    }
+    if (tk === ')') {
+      if (!group) return { events: [], total: 0, error: '짝이 맞지 않는 닫는 괄호' };
+      // 셋잇단: 그룹 전체 길이에 2/3을 곱한다
+      for (const ev of group) { ev.dur *= 2 / 3; ev.tuplet = groupId; events.push(ev); }
+      group = null;
+      continue;
+    }
+    const base = tk[0];
+    const rest = tk.includes('r');
+    const dotted = tk.includes('.');
+    const ev = { base, rest, dotted, dur: BASE_BEATS[base] * (dotted ? 1.5 : 1), tuplet: null, beat: 0 };
+    (group || events).push(ev);
+  }
+  if (group) return { events: [], total: 0, error: '닫히지 않은 괄호' };
+
+  // 누적 박 위치 계산
+  let beat = 0;
+  for (const ev of events) { ev.beat = beat; beat += ev.dur; }
+  return { events, total: beat, error: null };
+}
+
+/**
+ * 로드 시 전 단계·전 레벨 검증. 문제가 있는 레벨은 그 레벨만 제외하고 나머지는 살린다.
+ * 레벨 번호(no)는 원본 배열 기준이라 앞 레벨이 빠져도 뒤 번호가 당겨지지 않는다 —
+ * 콘솔 경고의 번호로 곧장 STAGES 에서 찾을 수 있어야 한다.
+ */
+function validateStages(stages) {
+  const ok = [];
+  for (const st of stages) {
+    const levels = [];
+    st.levels.forEach((pattern, i) => {
+      const tag = `[${st.stage}-${i + 1}]`;
+      const parsed = parsePattern(pattern);
+      if (parsed.error) {
+        console.warn(`${tag} ${parsed.error} — 이 레벨은 제외`);
+        return;
+      }
+      if (Math.abs(parsed.total - BEATS_PER_MEASURE) > EPS) {
+        console.warn(`${tag} 박 합계가 ${parsed.total.toFixed(3)}입니다 (${BEATS_PER_MEASURE}여야 함) — 이 레벨은 제외`);
+        return;
+      }
+      levels.push({ no: i + 1, pattern, parsed });
+    });
+    if (!levels.length) {
+      console.warn(`[${st.stage}단계 ${st.title}] 남은 레벨이 없습니다 — 이 단계는 제외`);
+      continue;
+    }
+    console.log(`[${st.stage}단계 ${st.title}] ${levels.length}레벨 OK`);
+    ok.push({ stage: st.stage, title: st.title, levels });
+  }
+  return ok;
+}
+
+/* =====================================================================
+   2. SVG 악보 렌더러
+   ===================================================================== */
+
+/* ─────────────────────────────────────────────────────────────────────
+   Bravura 1.392 (SIL OFL 1.1, © Steinberg Media Technologies GmbH) 에서
+   추출한 악보 글리프. 폰트 파일은 배포·로딩하지 않고 path 데이터만 담는다.
+   좌표계: staff space 단위, y-down(SVG 방향), 원점은 글리프 원점.
+   기계 생성물이므로 손으로 고치지 말 것.
+   ───────────────────────────────────────────────────────────────────── */
+const GLYPH_D = {
+  noteheadBlack: 'M0.388 0.5C0.744 0.5 1.18 0.172 1.18 -0.168C1.18 -0.372 1.02 -0.5 0.792 -0.5C0.352 -0.5 0 -0.176 0 0.168C0 0.376 0.172 0.5 0.388 0.5Z',
+  noteheadHalf: 'M0.388 0.5C1.048 0.5 1.18 -0.036 1.18 -0.168C1.18 -0.372 1.016 -0.5 0.784 -0.5C0.188 -0.5 0 -0.04 0 0.168C0 0.38 0.168 0.5 0.388 0.5ZM0.3 0.348C0.216 0.348 0.168 0.304 0.14 0.256C0.128 0.232 0.116 0.204 0.116 0.176C0.116 -0.02 0.696 -0.336 0.884 -0.336C0.96 -0.336 1.004 -0.3 1.032 -0.252C1.044 -0.228 1.056 -0.204 1.056 -0.176C1.056 -0.004 0.492 0.348 0.3 0.348Z',
+  noteheadWhole: 'M0.864 -0.5C0.332 -0.5 0 -0.28 0 -0.008C0 0.26 0.228 0.5 0.824 0.5C1.48 0.5 1.688 0.272 1.688 -0.008C1.688 -0.292 1.236 -0.5 0.864 -0.5ZM0.444 -0.252C0.488 -0.392 0.636 -0.412 0.76 -0.412C1.036 -0.412 1.256 -0.116 1.256 0.124C1.256 0.248 1.204 0.36 1.072 0.392C1.032 0.404 0.988 0.408 0.948 0.408C0.804 0.408 0.656 0.312 0.572 0.2C0.492 0.108 0.432 -0.028 0.432 -0.156C0.432 -0.188 0.436 -0.22 0.444 -0.252Z',
+  flag8thUp: 'M0.952 3.16C0.952 3.16 1.056 2.78 1.056 2.468C1.056 1.968 0.848 1.496 0.596 1.096C0.392 0.78 0.224 0.436 0.16 0.052C0.148 -0.012 0.116 -0.036 0.076 -0.036C0.032 -0.036 0 -0.024 0 0.024V0.98C0.264 1.028 0.644 1.572 0.788 1.912C0.848 2.048 0.884 2.276 0.884 2.512C0.884 2.692 0.856 2.88 0.788 3.06C0.78 3.084 0.776 3.104 0.776 3.12C0.776 3.184 0.816 3.22 0.84 3.236C0.864 3.252 0.932 3.228 0.952 3.16Z',
+  flag16thUp: 'M1.088 3.184C1.104 3.164 1.116 2.936 1.116 2.744V2.656C1.116 2.488 1.072 2.324 1 2.176C1 2.164 0.996 2.156 0.996 2.14C0.996 2.132 0.996 2.124 1 2.112C1.012 2.088 1.1 1.848 1.1 1.604C1.1 1.552 1.096 1.508 1.088 1.46C1.048 1.188 0.944 1.076 0.656 0.764C0.44 0.532 0.216 0.468 0.148 0.044C0.14 0 0.092 -0.008 0.068 -0.008C0.044 -0.008 0 0.004 0 0.032V1.584H0.02C0.268 1.592 0.552 1.6 0.828 2.16C0.92 2.352 0.956 2.548 0.956 2.756C0.956 2.872 0.944 2.992 0.924 3.112C0.92 3.128 0.92 3.136 0.92 3.148C0.92 3.2 0.952 3.252 1.008 3.252C1.036 3.252 1.064 3.236 1.088 3.184ZM0.836 1.836C0.772 1.736 0.704 1.656 0.62 1.56C0.432 1.344 0.248 1.248 0.164 0.92C0.16 0.916 0.16 0.912 0.16 0.908C0.16 0.892 0.184 0.868 0.216 0.868H0.248C0.492 0.868 0.708 1.092 0.84 1.288C0.912 1.392 0.948 1.516 0.948 1.644C0.948 1.672 0.948 1.696 0.944 1.724C0.936 1.756 0.936 1.796 0.916 1.828C0.912 1.84 0.884 1.852 0.864 1.852C0.852 1.852 0.844 1.848 0.836 1.836Z',
+  restWhole: 'M1.128 0.436V0.068C1.128 0.008 1.08 -0.036 1.024 -0.036H0.104C0.044 -0.036 0 0.008 0 0.068V0.436C0 0.492 0.044 0.54 0.104 0.54H1.024C1.08 0.54 1.128 0.492 1.128 0.436Z',
+  restHalf: 'M1.128 -0.096V-0.464C1.128 -0.524 1.08 -0.568 1.024 -0.568H0.104C0.044 -0.568 0 -0.524 0 -0.464V-0.096C0 -0.04 0.044 0.008 0.104 0.008H1.024C1.08 0.008 1.128 -0.04 1.128 -0.096Z',
+  restQuarter: 'M0.312 0.152C0.376 0.232 0.432 0.308 0.484 0.392C0.492 0.408 0.508 0.44 0.508 0.448C0.508 0.452 0.508 0.46 0.504 0.464C0.496 0.48 0.48 0.484 0.46 0.484C0.444 0.484 0.412 0.476 0.396 0.472C0.392 0.472 0.384 0.472 0.38 0.472L0.348 0.46C0.14 0.46 0.004 0.648 0.004 0.844C0.004 1.044 0.176 1.24 0.468 1.464C0.5 1.488 0.54 1.5 0.572 1.5C0.6 1.5 0.628 1.492 0.632 1.476C0.636 1.464 0.64 1.456 0.64 1.448C0.64 1.412 0.608 1.38 0.576 1.352C0.524 1.352 0.48 1.244 0.472 1.208C0.46 1.176 0.456 1.14 0.456 1.104C0.456 0.94 0.54 0.812 0.708 0.812C0.824 0.812 0.956 0.856 1.024 0.88L1.028 0.884C1.044 0.888 1.052 0.888 1.06 0.888C1.072 0.888 1.08 0.884 1.08 0.872C1.08 0.824 0.976 0.692 0.932 0.644C0.78 0.46 0.656 0.312 0.656 0.088C0.656 0.084 0.656 0.08 0.656 0.076L0.66 0.048C0.66 0.044 0.66 0.04 0.66 0.036C0.676 -0.196 0.82 -0.388 0.924 -0.552C0.936 -0.572 0.94 -0.592 0.94 -0.612C0.94 -0.652 0.924 -0.688 0.924 -0.688C0.924 -0.688 0.332 -1.392 0.264 -1.46C0.244 -1.48 0.216 -1.492 0.192 -1.492C0.152 -1.492 0.112 -1.464 0.112 -1.408C0.112 -1.388 0.116 -1.368 0.128 -1.344C0.144 -1.3 0.372 -1.096 0.372 -0.808C0.372 -0.66 0.312 -0.488 0.132 -0.3C0.092 -0.26 0.076 -0.216 0.076 -0.184C0.076 -0.128 0.116 -0.088 0.116 -0.088Z',
+  rest8th: 'M0.536 -0.428C0.536 -0.576 0.416 -0.696 0.268 -0.696C0.12 -0.696 0 -0.576 0 -0.428C0 -0.344 0.048 -0.272 0.108 -0.224C0.172 -0.18 0.248 -0.156 0.324 -0.156C0.38 -0.156 0.436 -0.168 0.48 -0.184C0.536 -0.2 0.572 -0.216 0.624 -0.244C0.632 -0.248 0.64 -0.248 0.644 -0.248C0.66 -0.248 0.664 -0.232 0.664 -0.212C0.664 -0.2 0.664 -0.184 0.66 -0.168C0.648 -0.108 0.36 0.688 0.288 0.952C0.288 1 0.38 1.004 0.404 1.004C0.448 1.004 0.504 0.996 0.544 0.964C0.556 0.956 0.948 -0.448 0.948 -0.448C0.964 -0.52 0.984 -0.584 0.988 -0.604C0.988 -0.644 0.948 -0.664 0.94 -0.668C0.932 -0.668 0.92 -0.668 0.896 -0.652C0.868 -0.628 0.668 -0.388 0.536 -0.388Z',
+  rest16th: 'M0.832 -0.444C0.832 -0.596 0.712 -0.716 0.56 -0.716C0.412 -0.716 0.288 -0.596 0.288 -0.444C0.288 -0.28 0.456 -0.172 0.608 -0.172C0.716 -0.172 0.828 -0.208 0.92 -0.26C0.932 -0.264 0.94 -0.268 0.948 -0.268C0.96 -0.268 0.968 -0.26 0.968 -0.24C0.968 -0.176 0.764 0.42 0.736 0.48C0.704 0.556 0.596 0.604 0.54 0.604C0.544 0.588 0.544 0.576 0.544 0.564C0.544 0.412 0.42 0.292 0.272 0.292C0.12 0.292 0 0.412 0 0.564C0 0.728 0.168 0.836 0.32 0.836C0.424 0.836 0.528 0.8 0.62 0.752C0.628 0.752 0.636 0.76 0.636 0.776L0.632 0.78C0.632 0.784 0.632 0.784 0.632 0.784L0.252 1.916C0.252 1.916 0.252 1.92 0.252 1.92L0.248 1.924C0.248 1.96 0.284 2 0.372 2C0.488 2 0.508 1.952 0.524 1.908L0.988 0.384C1.092 0.044 1.168 -0.224 1.168 -0.224C1.168 -0.224 1.268 -0.576 1.276 -0.628C1.276 -0.636 1.28 -0.64 1.28 -0.644C1.28 -0.668 1.248 -0.684 1.24 -0.688C1.22 -0.688 1.208 -0.68 1.196 -0.672C1.168 -0.648 0.968 -0.408 0.832 -0.404Z',
+  augmentationDot: 'M0.4 0C0.4 -0.112 0.312 -0.2 0.2 -0.2C0.088 -0.2 0 -0.112 0 0C0 0.112 0.088 0.2 0.2 0.2C0.312 0.2 0.4 0.112 0.4 0Z',
+  tuplet3: 'M0.488 -0.828C0.436 -0.828 0.408 -0.804 0.408 -0.768C0.408 -0.732 0.436 -0.708 0.488 -0.708H0.528C0.676 -0.708 0.748 -0.62 0.748 -0.492C0.748 -0.316 0.624 -0.072 0.38 -0.072C0.3 -0.072 0.236 -0.104 0.236 -0.144C0.236 -0.168 0.256 -0.176 0.288 -0.192C0.332 -0.212 0.388 -0.26 0.388 -0.364C0.388 -0.46 0.32 -0.508 0.236 -0.508C0.124 -0.508 0.04 -0.408 0.04 -0.276C0.04 -0.116 0.168 0.032 0.452 0.032C0.792 0.032 1.072 -0.172 1.072 -0.488C1.072 -0.588 1.02 -0.684 0.916 -0.736C0.888 -0.748 0.872 -0.752 0.872 -0.772C0.872 -0.784 0.888 -0.792 0.92 -0.808C1.088 -0.876 1.224 -1.004 1.224 -1.164C1.224 -1.372 1.024 -1.5 0.78 -1.5C0.528 -1.5 0.32 -1.368 0.312 -1.152C0.308 -1.048 0.372 -0.98 0.464 -0.98C0.564 -0.98 0.644 -1.06 0.644 -1.168C0.644 -1.212 0.628 -1.244 0.608 -1.268C0.58 -1.292 0.56 -1.308 0.56 -1.32C0.56 -1.348 0.608 -1.376 0.692 -1.376C0.848 -1.376 0.9 -1.28 0.9 -1.192C0.9 -0.98 0.764 -0.828 0.532 -0.828Z',
+};
+/** 글리프 bbox (staff space, y-down) */
+const GLYPH_BBOX = {
+  noteheadBlack: {"x0": 0.0, "y0": -0.5, "x1": 1.18, "y1": 0.5},
+  noteheadHalf: {"x0": 0.0, "y0": -0.5, "x1": 1.18, "y1": 0.5},
+  noteheadWhole: {"x0": 0.0, "y0": -0.5, "x1": 1.688, "y1": 0.5},
+  flag8thUp: {"x0": 0.0, "y0": -0.036, "x1": 1.056, "y1": 3.241},
+  flag16thUp: {"x0": 0.0, "y0": -0.008, "x1": 1.116, "y1": 3.252},
+  restWhole: {"x0": 0.0, "y0": -0.036, "x1": 1.128, "y1": 0.54},
+  restHalf: {"x0": 0.0, "y0": -0.568, "x1": 1.128, "y1": 0.008},
+  restQuarter: {"x0": 0.004, "y0": -1.492, "x1": 1.08, "y1": 1.5},
+  rest8th: {"x0": 0.0, "y0": -0.696, "x1": 0.988, "y1": 1.004},
+  rest16th: {"x0": 0.0, "y0": -0.716, "x1": 1.28, "y1": 2.0},
+  augmentationDot: {"x0": 0.0, "y0": -0.2, "x1": 0.4, "y1": 0.2},
+  tuplet3: {"x0": 0.04, "y0": -1.5, "x1": 1.224, "y1": 0.032},
+};
+/** 부착점 앵커 (staff space, y-down) */
+const GLYPH_ANCH = {
+  noteheadBlack: {"stemUpSE": [1.18, -0.168]},
+  noteheadHalf: {"stemUpSE": [1.18, -0.168]},
+  flag8thUp: {"stemUpNW": [0.0, 0.04]},
+  flag16thUp: {"stemUpNW": [0.0, 0.088]},
+};
+/** Bravura engravingDefaults — 선 굵기는 전부 여기서 유도한다 */
+const ENGRAVE = {"stemThickness": 0.12, "beamThickness": 0.5, "beamSpacing": 0.25, "tupletBracketThickness": 0.16, "legerLineThickness": 0.16};
+
+// 칸이 약 2:1이므로 좌표계도 가로로 넓게 잡는다.
+// 글리프 크기는 높이(VB_H)가 정하고, VB_W와 SPAN은 가로 여유를 얼마나 쓸지만 정한다.
+const VB_W = 400, VB_H = 230;
+const SS = 28;          // staff space 1칸 — 모든 치수의 단위. 이 값만 바꾸면 전부 따라온다
+const BASE_Y = 155;     // 음표 머리 중심 y. 셋잇단 숫자가 위로 잘리지 않는 최소값
+// 칸 세로 중심. BASE_Y 는 '음표 머리'의 기준이지 칸 중심이 아니다 — 기둥이 위로 3.5 SS 뻗어
+// 기둥 있는 음표의 실제 세로 중심은 이 근처다. 기둥 없는 기호를 BASE_Y 에 두면 혼자 아래로 쏠린다.
+const MID_Y = VB_H / 2;
+const X0 = 90;          // 박 시작 x
+const SPAN = 220;       // 1박이 차지하는 가로 폭
+const INK = '#1a1a1a';
+
+// 아래는 전부 SS와 Bravura engravingDefaults에서 유도한다. 눈대중으로 정한 값은 없다.
+const STEM_W    = ENGRAVE.stemThickness * SS;
+const STEM_DX   = (GLYPH_ANCH.noteheadBlack.stemUpSE[0] - ENGRAVE.stemThickness
+                   - GLYPH_BBOX.noteheadBlack.x1 / 2) * SS;   // 머리 중심 → 기둥 왼쪽 모서리
+const STEM_FOOT = BASE_Y + GLYPH_ANCH.noteheadBlack.stemUpSE[1] * SS;  // 기둥이 머리에 닿는 y
+const STEM_TOP  = BASE_Y - 3.5 * SS;   // 관례적 기둥 길이 3.5 SS
+const BEAM_Y    = STEM_TOP;
+const BEAM_H    = ENGRAVE.beamThickness * SS;
+const BEAM_GAP  = ENGRAVE.beamSpacing * SS;
+const RULE_W    = ENGRAVE.legerLineThickness * SS;        // 온·2분쉼표의 기준 가로선
+const BRACKET_W = ENGRAVE.tupletBracketThickness * SS;
+
+const HEAD = { w: 'noteheadWhole', h: 'noteheadHalf', q: 'noteheadBlack', e: 'noteheadBlack', s: 'noteheadBlack' };
+const REST = { w: 'restWhole', h: 'restHalf', q: 'restQuarter', e: 'rest8th', s: 'rest16th' };
+const FLAG = { e: 'flag8thUp', s: 'flag16thUp' };
+
+const rnd = v => Math.round(v * 100) / 100;
+
+/** 해당 박의 칸 번호 */
+function cellOf(beat) {
+  return Math.min(BEATS_PER_MEASURE - 1, Math.max(0, Math.floor(beat + EPS)));
+}
+
+/** 음표를 칸별로 나눈다 */
+function buildCells(events) {
+  const cells = [[], [], [], []];
+  for (const ev of events) cells[cellOf(ev.beat)].push(ev);
+  return cells;
+}
+
+/* ── 글리프 배치 ───────────────────────────────────────────────────
+   글리프 원점은 '머리 왼쪽 끝 · 세로 중심'이고 렌더러의 x는 '머리 중심'이다.
+   이 좌표 변환은 아래 세 함수 안에서만 한다. 다른 곳에 흩뿌리면 반드시 어긋난다. */
+
+/** 글리프 원점을 (ox,oy)에 놓는다 */
+function glyph(name, ox, oy) {
+  return `<path d="${GLYPH_D[name]}" fill="${INK}" fill-rule="nonzero"
+    transform="translate(${rnd(ox)},${rnd(oy)}) scale(${SS})"/>`;
+}
+
+/** 글리프의 앵커점을 (tx,ty)에 맞춘다 */
+function glyphAt(name, anchor, tx, ty) {
+  const [ax, ay] = GLYPH_ANCH[name][anchor];
+  return glyph(name, tx - ax * SS, ty - ay * SS);
+}
+
+/** 글리프 bbox의 중심을 (cx,cy)에 맞춘다 */
+function glyphCentered(name, cx, cy) {
+  const b = GLYPH_BBOX[name];
+  return glyph(name, cx - (b.x0 + b.x1) / 2 * SS, cy - (b.y0 + b.y1) / 2 * SS);
+}
+
+/** 이벤트가 쓰는 주 글리프 이름 */
+function symbolOf(ev) { return ev.rest ? REST[ev.base] : HEAD[ev.base]; }
+
+function glyphW(name) { const b = GLYPH_BBOX[name]; return (b.x1 - b.x0) * SS; }
+
+/* ── 기호 ─────────────────────────────────────────────────────────── */
+
+/** 기호의 세로 기준선. 기둥이 없는 온음표만 칸 중심에 놓는다 (4박 전체라 다른 음표와 안 섞인다) */
+function headY(base) { return base === 'w' ? MID_Y : BASE_Y; }
+
+function noteHead(x, base) {
+  return glyph(HEAD[base], x - glyphW(HEAD[base]) / 2, headY(base));
+}
+
+/** 기둥 — 머리 오른쪽에서 topY까지 */
+function stem(x, topY) {
+  return `<rect x="${rnd(x + STEM_DX)}" y="${rnd(topY)}" width="${rnd(STEM_W)}"
+    height="${rnd(STEM_FOOT - topY)}" fill="${INK}"/>`;
+}
+
+/** 붙임줄 없는 8분·16분음표의 꼬리. 16분 꼬리는 두 갈래가 한 글리프에 들어 있다 */
+function flag(x, topY, base) {
+  return glyphAt(FLAG[base], 'stemUpNW', x + STEM_DX, topY);
+}
+
+function dot(x, ev) {
+  // 점은 붙는 기호의 세로 기준을 그대로 따라간다
+  const y = ev.rest ? MID_Y : headY(ev.base);
+  return glyphCentered('augmentationDot', x + glyphW(symbolOf(ev)) / 2 + 0.35 * SS, y);
+}
+
+/** 쉼표. 기둥이 없으므로 전부 MID_Y 기준이다. 온·2분쉼표만 가로선을 함께 그린다 */
+function drawRest(x, base) {
+  const name = REST[base];
+  if (base !== 'w' && base !== 'h') return glyphCentered(name, x, MID_Y);
+  // 온쉼표와 2분쉼표는 같은 크기의 사각형이라 중심을 맞추면 서로 구분되지 않는다.
+  // Bravura가 온쉼표는 원점 아래, 2분쉼표는 원점 위에 그려 두었으므로
+  // 원점을 가로선 위에 두면 매다는/앉는 관계가 그대로 살아난다.
+  const b = GLYPH_BBOX[name];
+  const half = glyphW(name) / 2 + 0.5 * SS;
+  return glyph(name, x - (b.x0 + b.x1) / 2 * SS, MID_Y)
+    + `<rect x="${rnd(x - half)}" y="${rnd(MID_Y - RULE_W / 2)}" width="${rnd(half * 2)}"
+        height="${rnd(RULE_W)}" fill="${INK}"/>`;
+}
+
+/** 붙임줄로 묶을 연속 구간을 찾는다 (2개 이상).
+    붙임줄은 셋잇단 그룹 안에서만 쓴다 — 그 밖의 8분·16분음표는 한 칸에 연속으로 와도
+    묶지 않고 각자 꼬리를 단다. 칸 자체가 이미 1박 묶음을 보여 주기 때문이다. */
+function beamGroups(items) {
+  const groups = [];
+  let cur = [];
+  for (const it of items) {
+    const beamable = !it.ev.rest && it.ev.tuplet && (it.ev.base === 'e' || it.ev.base === 's');
+    // 셋잇단 그룹이 바뀌면 런을 끊는다 — 다른 그룹끼리 이어 붙으면 안 된다
+    if (beamable && cur.length && cur[0].ev.tuplet !== it.ev.tuplet) {
+      if (cur.length > 1) groups.push(cur);
+      cur = [];
+    }
+    if (beamable) cur.push(it);
+    else { if (cur.length > 1) groups.push(cur); cur = []; }
+  }
+  if (cur.length > 1) groups.push(cur);
+  return groups;
+}
+
+function drawBeam(g) {
+  // 붙임줄은 기둥 왼쪽 모서리에서 시작해 마지막 기둥 오른쪽 모서리까지 덮는다
+  const bar = (a, b, y) =>
+    `<rect x="${rnd(a)}" y="${rnd(y)}" width="${rnd(b - a + STEM_W)}" height="${rnd(BEAM_H)}" fill="${INK}"/>`;
+  let out = bar(g[0].x + STEM_DX, g[g.length - 1].x + STEM_DX, BEAM_Y);
+  // 16분음표 구간에는 보조 붙임줄을 한 줄 더 그린다
+  let k = 0;
+  while (k < g.length) {
+    if (g[k].ev.base !== 's') { k++; continue; }
+    let j = k;
+    while (j + 1 < g.length && g[j + 1].ev.base === 's') j++;
+    let a = g[k].x + STEM_DX, b = g[j].x + STEM_DX;
+    if (j === k) {  // 단독 16분음표는 짧은 stub
+      const stub = 1.25 * SS;
+      if (k > 0) a = b - stub; else b = a + stub;
+    }
+    out += bar(a, b, BEAM_Y + BEAM_H + BEAM_GAP);
+    k = j + 1;
+  }
+  return out;
+}
+
+/** i번 칸의 SVG 문자열을 만든다 */
+function renderCell(events, i) {
+  const evs = events.filter(ev => cellOf(ev.beat) === i);
+  const parts = [];
+
+  // 박 안 상대 위치로 배치한 뒤, 그룹 전체를 칸 가운데로 평행이동
+  const xs = evs.map(ev => X0 + (ev.beat - i) * SPAN);
+  let shift = 0;
+  if (xs.length) shift = VB_W / 2 - (Math.min(...xs) + Math.max(...xs)) / 2;
+  const items = evs.map((ev, k) => ({ ev, x: xs[k] + shift }));
+
+  // 붙임줄
+  const beamed = new Set();
+  for (const g of beamGroups(items)) {
+    parts.push(drawBeam(g));
+    g.forEach(it => beamed.add(it));
+  }
+
+  // 셋잇단 각괄호와 숫자
+  const tuplets = new Map();
+  for (const it of items) {
+    if (!it.ev.tuplet) continue;
+    if (!tuplets.has(it.ev.tuplet)) tuplets.set(it.ev.tuplet, []);
+    tuplets.get(it.ev.tuplet).push(it);
+  }
+  for (const g of tuplets.values()) {
+    const x1 = g[0].x + STEM_DX - 0.3 * SS;
+    const x2 = g[g.length - 1].x + STEM_DX + STEM_W + 0.3 * SS;
+    const b = GLYPH_BBOX.tuplet3;
+    // 숫자가 붙임줄과 겹치지도, 칸 위로 잘리지도 않는 높이
+    const y = BEAM_Y - ((b.y1 - b.y0) / 2 + 0.25) * SS;
+    const mid = (x1 + x2) / 2, gap = glyphW('tuplet3') / 2 + 0.2 * SS;
+    const ear = 0.4 * SS;
+    parts.push(`<path d="M ${rnd(x1)},${rnd(y + ear)} L ${rnd(x1)},${rnd(y)} L ${rnd(mid - gap)},${rnd(y)}
+      M ${rnd(mid + gap)},${rnd(y)} L ${rnd(x2)},${rnd(y)} L ${rnd(x2)},${rnd(y + ear)}"
+      fill="none" stroke="${INK}" stroke-width="${rnd(BRACKET_W)}" stroke-linecap="round"/>`);
+    parts.push(glyphCentered('tuplet3', mid, y));
+  }
+
+  // 음표·쉼표 본체
+  for (const it of items) {
+    const { ev, x } = it;
+    if (ev.rest) {
+      parts.push(drawRest(x, ev.base));
+    } else {
+      parts.push(noteHead(x, ev.base));
+      if (ev.base !== 'w') {
+        if (beamed.has(it)) {
+          parts.push(stem(x, BEAM_Y));
+        } else {
+          parts.push(stem(x, STEM_TOP));
+          if (FLAG[ev.base]) parts.push(flag(x, STEM_TOP, ev.base));
+        }
+      }
+    }
+    if (ev.dotted) parts.push(dot(x, ev));
+  }
+
+  return `<svg viewBox="0 0 ${VB_W} ${VB_H}" xmlns="http://www.w3.org/2000/svg">${parts.join('')}</svg>`;
+}
+
+/* =====================================================================
+   3. 오디오 (Web Audio 합성 클릭음)
+   ===================================================================== */
+let audio = null;          // AudioContext
+let scheduled = [];        // [{ time, freq }] — 세션 시작 시 한 번에 확정
+let schedIdx = 0;
+
+function ensureAudio() {
+  if (!audio) audio = new (window.AudioContext || window.webkitAudioContext)();
+  if (audio.state === 'suspended') audio.resume();
+  return audio;
+}
+
+function click(time, freq) {
+  const osc = audio.createOscillator();
+  const gain = audio.createGain();
+  osc.type = 'square';
+  osc.frequency.value = freq;
+  gain.gain.setValueAtTime(0.0001, time);
+  gain.gain.exponentialRampToValueAtTime(0.32, time + 0.002);
+  gain.gain.exponentialRampToValueAtTime(0.0001, time + 0.09);
+  osc.connect(gain).connect(audio.destination);
+  osc.start(time);
+  osc.stop(time + 0.13);
+}
+
+// lookahead 스케줄러 — 앞으로 100ms 안에 울릴 소리를 미리 예약한다
+setInterval(() => {
+  if (!audio || paused) return;   // 일시정지 중에는 currentTime 이 멈춰 예약할 것도 없다
+  while (schedIdx < scheduled.length && scheduled[schedIdx].time < audio.currentTime + 0.1) {
+    click(scheduled[schedIdx].time, scheduled[schedIdx].freq);
+    schedIdx++;
+  }
+}, 25);
+
+/* =====================================================================
+   4. 게임 상태
+   ===================================================================== */
+const S = { READY: 'READY', DEMO: 'DEMO', PLAY: 'PLAY', RESULT: 'RESULT' };
+// 판정 창은 난이도 선택제다. 리듬 학습이 목적이므로 기본을 관대하게 둔다.
+const DIFFICULTIES = {
+  easy:   { label: '쉬움',   perfect: 0.090, good: 0.250 },
+  normal: { label: '보통',   perfect: 0.065, good: 0.180 },
+  hard:   { label: '어려움', perfect: 0.050, good: 0.120 },
+};
+let difficulty = 'easy';
+// 템포는 사용자 설정이다. 단계·레벨 데이터는 리듬만 담고 템포를 정하지 않는다.
+const DEFAULT_BPM = 80;
+// 실제 판정 창은 음표 간격에 맞춰 좁혀지며, 그 간격이 레벨마다 다르므로 전역에 하나로 둘 수
+// 없다. 16분음표 레벨 하나가 그 단계 모든 레벨의 창을 좁혀 버리기 때문이다.
+// applyWindows() 가 레벨별로 계산해 각 음표에 note.win 으로 실어 둔다.
+// 개발용 훅. ?autoplay=1 로 켜거나, 콘솔에서 rg.autoplay = true 로도 켤 수 있다.
+const rg = { autoplay: new URLSearchParams(location.search).get('autoplay') === '1' };
+window.rg = rg;
+
+// 렌더링만 확인할 때 쓴다 — rg.goto(3, 5) = 3단계 5레벨.
+// 단계 안에는 멈추는 지점이 없어 뒤쪽 레벨일수록 실제로 도달하는 비용이 크다.
+rg.goto = (stage, level = 1) => {
+  const si = stages.findIndex(s => s.stage === stage);
+  if (si < 0) return console.warn(`[goto] ${stage}단계가 없습니다`);
+  stageIdx = si;
+  levelIdx = Math.min(stages[si].levels.length - 1, Math.max(0, level - 1));
+  drawScore();
+};
+// 레벨에 없는 기호를 직접 그려 본다 — 예: rg.preview('w'), rg.preview('wr hr sr er')
+rg.preview = pattern => {
+  const p = parsePattern(pattern);
+  if (p.error) return console.warn(`[미리보기] ${p.error}`);
+  for (let i = 0; i < BEATS_PER_MEASURE; i++) cellEls[i].innerHTML = renderCell(p.events, i);
+};
+
+const stages = validateStages(STAGES);
+let stageIdx = 0;
+let levelIdx = 0;          // 단계 안에서의 레벨 인덱스 (0부터)
+let state = S.READY;
+// 일시정지는 다섯 번째 상태가 아니라 DEMO·PLAY 위에 겹치는 플래그다. AudioContext.suspend() 로
+// 시간축 자체가 멈추므로 '어느 상태로 돌아갈지'를 따로 기억할 필요가 없다 — 시각이 들고 있다.
+let paused = false;
+let jumpOpen = false;      // 바로가기 모달 열림 — 열려 있는 동안 스페이스바를 삼킨다
+let session = null;        // { stageStart, stageEnd, levelSpan, secPerBeat, measure, startLevel }
+let notes = [];            // 단계 전체의 판정 대상. 각 음표가 소속 레벨(lvl)과 판정 창(win)을 든다
+let levelStats = [];       // 레벨별 집계 — 단계 점수는 이것들의 정확도 평균이다
+// 한 번 정한 템포는 단계가 바뀌어도 되돌리지 않는다 (저장은 하지 않으므로 새로고침 시 초기화)
+let bpm = DEFAULT_BPM;
+let lastCell = -1;
+let dots = [];             // [{ el, beat }] — 진행 바 타점 표시 (판정과 무관한 표시용)
+let lastBarBeat = -1;      // 타점 통과 감지를 위한 직전 프레임의 마디 내 위치
+let lastMissTime = -Infinity;  // 직전에 Miss 로 확정된 음표의 목표 시각 (늦은 입력 흡수용)
+let lastMissWin = null;        // 그 음표의 판정 창. 흡수 범위가 레벨마다 다르므로 함께 들고 있는다
+// 결과 화면에서 스페이스바가 다시 먹히는 시각. 판정이 아니라 UI 잠금이지만 기준 시각은
+// 다른 곳과 같이 AudioContext.currentTime 을 쓴다.
+const RESULT_ARM_SEC = 0.35;
+let spaceArmAt = 0;
+
+const $grid = document.getElementById('grid');
+const $overlay = document.getElementById('overlay');
+const $phase = document.getElementById('phaseLabel');
+const $feedback = document.getElementById('feedback');
+const $bpm = document.getElementById('bpm');
+const $bpmVal = document.getElementById('bpmVal');
+const $stageNo = document.getElementById('stageNo');
+const $stageProg = document.getElementById('stageProg');
+const $progress = document.getElementById('progress');
+const $progressFill = document.getElementById('progressFill');
+const $difficulty = document.getElementById('difficulty');
+const $btnPlay = document.getElementById('btnPlay');
+const $btnPause = document.getElementById('btnPause');
+const $btnRestart = document.getElementById('btnRestart');
+const $btnJump = document.getElementById('btnJump');
+const $jumpModal = document.getElementById('jumpModal');
+const $jumpBody = document.getElementById('jumpBody');
+
+const cellEls = [];
+for (let i = 0; i < BEATS_PER_MEASURE; i++) {
+  const el = document.createElement('div');
+  el.className = 'cell';
+  $grid.appendChild(el);
+  cellEls.push(el);
+}
+
+function stage() { return stages[stageIdx]; }
+function level() { return stage().levels[levelIdx]; }
+
+/** 현재 레벨의 악보와 진행 바 타점을 그린다 */
+function drawScore() {
+  const evs = level().parsed.events;
+  for (let i = 0; i < BEATS_PER_MEASURE; i++) cellEls[i].innerHTML = renderCell(evs, i);
+  // 단계 안에는 멈추는 지점이 없다. 얼마나 남았는지 알 길이 이 표시밖에 없어 총 레벨 수도 적는다.
+  $stageNo.textContent = `${stage().stage}단계`;
+  $stageProg.textContent = `${level().no}/${stage().levels.length}`;
+
+  // 진행 바 타점 — 쉼표를 뺀 음표 위치. 레벨이 바뀔 때만 다시 만든다.
+  dots.forEach(d => d.el.remove());
+  dots = evs.filter(ev => !ev.rest).map(ev => {
+    const el = document.createElement('div');
+    el.className = 'beatDot';
+    // 첫 박(0%) 타점이 화면 밖으로 반쯤 잘리지 않도록 반지름만큼 안쪽으로 물린다
+    const pct = ev.beat / BEATS_PER_MEASURE * 100;
+    el.style.left = `clamp(7px, ${pct}%, calc(100% - 7px))`;
+    $progress.appendChild(el);
+    return { el, beat: ev.beat };
+  });
+  lastBarBeat = -1;
+}
+
+/** 레벨 L 의 데모가 시작하는 절대 시각.
+    세션은 startLevel 에서 시작하므로 그 레벨이 stageStart 에 놓인다 (바로가기로 3-7 부터 치는 경우) */
+function demoStartOf(l) { return session.stageStart + (l - session.startLevel) * session.levelSpan; }
+/** 레벨 L 의 테스트가 시작하는 절대 시각 */
+function playStartOf(l) { return demoStartOf(l) + DEMO_REPEATS * session.measure; }
+
+/**
+ * 단계 안 모든 레벨의 데모 마디 클릭음 목록을 현재 session 시각 기준으로 다시 만든다.
+ * 테스트 마디는 무음이라 목록에 들어가지 않는다.
+ * @param fromTime 이 시각 이전은 이미 소비된 것으로 보고 건너뛴다.
+ *   lookahead 스케줄러가 최대 100ms 앞까지 미리 예약해 두므로 그만큼 더 건너뛰어야
+ *   진행 중 템포 변경 시 같은 소리가 두 번 울리지 않는다.
+ */
+function buildSchedule(fromTime) {
+  scheduled = [];
+  stage().levels.forEach((lv, l) => {
+    if (l < session.startLevel) return;   // 세션에 없는 레벨
+    for (let rep = 0; rep < DEMO_REPEATS; rep++) {
+      for (const ev of lv.parsed.events) {
+        if (ev.rest) continue;
+        scheduled.push({
+          time: demoStartOf(l) + rep * session.measure + ev.beat * session.secPerBeat,
+          freq: ev.beat < EPS ? 1050 : 820,
+        });
+      }
+    }
+  });
+  scheduled.sort((a, b) => a.time - b.time);
+  schedIdx = 0;
+  while (schedIdx < scheduled.length && scheduled[schedIdx].time < fromTime + 0.1) schedIdx++;
+}
+
+/**
+ * 현재 난이도와 notes 간격으로 판정 창을 확정해 각 음표에 실어 둔다.
+ * 난이도나 템포가 바뀌면 다시 부른다 — notes[].time 을 읽으므로 자동으로 따라온다.
+ *
+ * 최소 간격은 반드시 **레벨 안에서만** 구한다. 단계 전체를 통으로 재면 16분음표 레벨 하나가
+ * 그 단계 모든 레벨의 창을 좁혀, 4분음표만 나오는 레벨까지 판정이 빡빡해진다.
+ */
+function applyWindows() {
+  const d = DIFFICULTIES[difficulty];
+  for (let l = 0; l < stage().levels.length; l++) {
+    const own = notes.filter(n => n.lvl === l);      // notes 는 time 오름차순이라 정렬은 유지된다
+    // 인접 음표 간 최소 간격의 45% 를 넘는 판정 창은 옆 음표를 삼키므로 그만큼 좁힌다.
+    // 음표가 하나뿐이면 gap 이 Infinity 라 축소가 일어나지 않는다.
+    let gap = Infinity;
+    for (let i = 1; i < own.length; i++) gap = Math.min(gap, own[i].time - own[i - 1].time);
+    const good = Math.min(d.good, gap * 0.45);
+    // Perfect 는 비율로 깎지 않고 Good 창을 넘지 않는 선에서만 제한한다.
+    // 비율로 깎으면 16분음표 레벨의 Perfect 창이 「어려움」보다 좁아지는 역전이 생긴다.
+    const win = { perfect: Math.min(d.perfect, good), good, absorb: good * 2 };
+    for (const n of own) n.win = win;
+  }
+}
+
+/**
+ * 단계 시작: 시작 레벨부터 단계 끝까지의 시각을 한 번에 확정한다.
+ * 레벨이 넘어갈 때 시각을 다시 잡으면 그 지점에서 박이 밀리는데, 레벨 경계는 멈춤 없이
+ * 지나가는 곳이라 밀리면 그대로 드러난다.
+ * @param fromLevel 시작 레벨 인덱스 (0부터). 바로가기가 임의 레벨을 넣는다.
+ * @param startPaused 만들어 두고 곧바로 일시정지할지 — 다시하기·바로가기는 정지 상태로 들어간다.
+ */
+function startSession(fromLevel = 0, startPaused = false) {
+  ensureAudio();
+  levelIdx = Math.min(stage().levels.length - 1, Math.max(0, fromLevel));
+  drawScore();
+  // 일시정지 상태로 들어가면 frame() 이 돌지 않아 직전 세션의 하이라이트·진행 바가 그대로
+  // 남는다. 시작 지점의 모습으로 되돌려 둔다 (진행 중이면 다음 프레임이 곧 덮어쓴다).
+  cellEls.forEach(el => el.classList.remove('active'));
+  resetProgress();
+
+  const secPerBeat = 60 / bpm;
+  const measure = secPerBeat * BEATS_PER_MEASURE;
+  const levelSpan = (DEMO_REPEATS + PLAY_REPEATS) * measure;   // 레벨 하나 = 4마디
+  const stageStart = audio.currentTime + 0.4;                  // 첫 소리 예약 여유
+  const startLevel = levelIdx;
+  session = {
+    secPerBeat, measure, levelSpan, stageStart, startLevel,
+    stageEnd: stageStart + (stage().levels.length - startLevel) * levelSpan,
+  };
+
+  buildSchedule(-Infinity);
+
+  // 같은 리듬을 두 마디 치므로 악보 이벤트 하나가 마디마다 별개의 판정 대상이 된다.
+  // 레벨 → rep 순서로 쌓아야 time 이 오름차순이 된다 — applyWindows() 가 정렬을 전제한다.
+  // 시작 레벨 이전은 넣지 않는다 — 목표 시각이 세션 시작보다 과거라 곧바로 전부 Miss 가 된다.
+  notes = [];
+  stage().levels.forEach((lv, l) => {
+    if (l < startLevel) return;
+    for (let rep = 0; rep < PLAY_REPEATS; rep++) {
+      for (const ev of lv.parsed.events) {
+        if (ev.rest) continue;
+        notes.push({
+          ev, lvl: l, rep,   // lvl·rep 은 템포 변경 시 목표 시각을 다시 유도할 때 필요하다
+          time: playStartOf(l) + rep * measure + ev.beat * secPerBeat,
+          judged: false, result: null, win: null,
+        });
+      }
+    }
+  });
+  // 집계는 레벨 단위로 쌓는다. 단계 점수는 이 정확도들의 평균이다.
+  // 배열 길이는 시작 레벨과 무관하게 단계의 전체 레벨 수다 — levelStats[n.lvl] 이 절대
+  // 인덱스로 접근하기 때문이다. 치지 않은 레벨을 빼는 일은 결과 화면 쪽에서 한다.
+  levelStats = stage().levels.map(() => ({ perfect: 0, good: 0, miss: 0, extra: 0 }));
+  lastMissTime = -Infinity;
+  lastMissWin = null;
+
+  applyWindows();
+
+  lastCell = -1;
+  setFeedback('');
+  hideOverlay();
+  state = S.DEMO;
+  paused = false;
+  if (startPaused) setPaused(true); else syncTransport();
+}
+
+/* ── 화면 갱신 루프 ──────────────────────────────────── */
+function frame() {
+  requestAnimationFrame(frame);
+  // paused 는 suspend() 가 실제로 시계를 멈추기 전에 이미 서 있다. 그 수 ms 동안 여기서
+  // 판정을 돌리면 멈춘 뒤에 Miss 가 하나 붙는다.
+  if (!session || paused || state === S.READY || state === S.RESULT) return;
+
+  const t = audio.currentTime;
+  const lastLevel = stage().levels.length - 1;
+
+  // 시각으로부터 현재 레벨·상태·박을 전부 역산한다. 별도의 카운터를 두지 않으므로
+  // 프레임이 밀려도 악보와 시각이 어긋날 수 없다.
+  const l = Math.min(lastLevel, Math.max(session.startLevel,
+    session.startLevel + Math.floor((t - session.stageStart) / session.levelSpan)));
+  if (l !== levelIdx) { levelIdx = l; drawScore(); }   // 악보와 진행 바 타점을 교체
+
+  const playStart = playStartOf(l);
+  const playEnd = playStart + PLAY_REPEATS * session.measure;
+  state = t < playStart ? S.DEMO : S.PLAY;
+
+  // 마디 안 위치 — 데모 두 마디 내내 1→2→3→4를 순환해야 하므로 나머지 연산을 쓴다.
+  // 단계 시작 기준으로 한 번에 흐르게 두면 레벨 경계에서도 박이 이어진다.
+  // 단 단계가 끝난 뒤에는 꺼둔다. 안 그러면 판정 여유 동안 위치가 0으로 되감겨
+  // 새 마디가 시작한 것처럼 보인다.
+  const beat = (t - session.stageStart) / session.secPerBeat;
+  const barBeat = (beat < 0 || t >= session.stageEnd) ? -1 : beat % BEATS_PER_MEASURE;
+  const cell = barBeat < 0 ? -1 : Math.floor(barBeat);
+
+  if (cell !== lastCell) {
+    cellEls.forEach((el, i) => el.classList.toggle('active', i === cell));
+    lastCell = cell;
+  }
+  updateProgress(barBeat);
+
+  if (state === S.DEMO) {
+    const rep = Math.floor((t - demoStartOf(l)) / session.measure) + 1;
+    $phase.textContent = `데모 ${rep}/${DEMO_REPEATS} — 잘 들어보세요`;
+  } else {
+    // 마지막 레벨의 판정 여유 구간에서도 마지막 마디 번호에 머물도록 잠근다
+    const rep = Math.min(PLAY_REPEATS, Math.floor((t - playStart) / session.measure) + 1);
+    $phase.textContent = `테스트 ${rep}/${PLAY_REPEATS} — 지금 치세요`;
+  }
+
+  // 판정은 레벨 경계와 무관하게 돌린다. 앞선 레벨의 마지막 음표를 늦게 친 입력이
+  // 다음 레벨의 데모 구간에 도착할 수 있고, 그것도 정당한 판정 대상이다.
+  if (rg.autoplay) {
+    for (const n of notes) if (!n.judged && t >= n.time) handleHit(t);
+  }
+  // 판정 창을 넘긴 음표는 Miss
+  for (const n of notes) {
+    if (!n.judged && t > n.time + n.win.good) {
+      n.judged = true; n.result = 'miss';
+      levelStats[n.lvl].miss++;
+      lastMissTime = n.time;
+      lastMissWin = n.win;
+      flash(cellOf(n.ev.beat), 'miss');
+      setFeedback('miss');
+    }
+  }
+  // 좁혀지기 전의 Good 창은 어떤 레벨의 창보다도 넓으므로 여유로 쓰기에 안전하다
+  if (t > session.stageEnd + DIFFICULTIES[difficulty].good + 0.05) showStageResult();
+}
+requestAnimationFrame(frame);
+
+/* ── 판정 ───────────────────────────────────────────── */
+function handleHit(t) {
+  let best = null, bestD = Infinity;
+  for (const n of notes) {
+    if (n.judged) continue;
+    const d = Math.abs(t - n.time);
+    if (d < bestD) { bestD = d; best = n; }
+  }
+  // 판정 창은 음표마다 다르다 (레벨별로 좁혀진다). 매칭된 음표의 창을 쓴다.
+  if (best && bestD <= best.win.good) {
+    best.judged = true;
+    best.result = bestD <= best.win.perfect ? 'perfect' : 'good';
+    levelStats[best.lvl][best.result]++;
+    flash(cellOf(best.ev.beat), best.result);
+    setFeedback(best.result);
+  } else if (best && t < best.time && bestD <= best.win.absorb) {
+    // 판정 창보다 이르게 친 입력. 그 음표를 겨냥한 것으로 보고 Miss 하나로만 계산한다.
+    // (흡수하지 않으면 오타 1점 + 나중에 그 음표의 Miss 1점으로 두 번 깎인다)
+    best.judged = true;
+    best.result = 'miss';
+    levelStats[best.lvl].miss++;
+    lastMissTime = best.time;
+    lastMissWin = best.win;
+    flash(cellOf(best.ev.beat), 'miss');
+    setFeedback('miss');
+  } else if (lastMissWin && t - lastMissTime <= lastMissWin.absorb) {
+    // 방금 Miss 로 넘어간 음표를 뒤늦게 친 입력. 그 음표는 이미 Miss 로 한 번 깎였으므로
+    // 오타를 더 붙이지 않는다. 이른 쪽 흡수와 대칭이다.
+    setFeedback('miss');
+  } else {
+    // 쉼표 자리를 치거나 크게 빗나간 입력. 오타는 지금 화면에 떠 있는 레벨 몫이다.
+    levelStats[levelIdx].extra++;
+    flash(Math.max(0, lastCell), 'extra');
+    setFeedback('extra');
+  }
+}
+
+const FEEDBACK_TEXT = { perfect: 'PERFECT', good: 'GOOD', miss: 'MISS', extra: '오타' };
+function setFeedback(kind) {
+  $feedback.className = kind || '';
+  $feedback.textContent = kind ? FEEDBACK_TEXT[kind] : '';
+}
+
+/* ── 진행 바 ────────────────────────────────────────
+   마디 안 현재 위치를 채우고, 타점을 지나는 순간만 잠깐 밝힌다.
+   주 신호는 칸 하이라이트이므로 어디까지나 보조로만 보여야 한다.
+   판정 로직(notes)과는 무관한 순수 표시용이다. */
+function updateProgress(barBeat) {
+  if (barBeat < 0) { $progressFill.style.width = '0%'; return; }
+  $progressFill.style.width = (barBeat / BEATS_PER_MEASURE * 100) + '%';
+
+  // 마디를 넘어가면 (barBeat이 4에서 0으로 되돌아가면) 통과 구간이 뒤집힌다
+  const wrapped = barBeat < lastBarBeat;
+  for (const d of dots) {
+    const passed = wrapped
+      ? (d.beat > lastBarBeat || d.beat <= barBeat)
+      : (d.beat > lastBarBeat && d.beat <= barBeat);
+    if (!passed) continue;
+    d.el.classList.add('hit');
+    setTimeout(() => d.el.classList.remove('hit'), 180);
+  }
+  lastBarBeat = barBeat;
+}
+
+/** 세션이 없는 상태(READY·RESULT)의 진행 바 */
+function resetProgress() {
+  $progressFill.style.width = '0%';
+  dots.forEach(d => d.el.classList.remove('hit'));
+  lastBarBeat = -1;
+}
+
+function flash(i, kind) {
+  const el = cellEls[i];
+  if (!el) return;
+  const cls = 'flash-' + kind;
+  el.classList.add(cls);
+  setTimeout(() => el.classList.remove(cls), 220);
+}
+
+/* 스페이스바 하나가 흐름 전체를 관통한다 — 연주하던 손이 마우스로 갈 일이 없어야
+   레벨 경계에서 박자감이 끊기지 않는다. 상태별로 하는 일만 다르다.
+   진행 로직은 버튼의 click() 을 그대로 불러 마우스 경로와 한 벌로 유지한다. */
+document.addEventListener('keydown', e => {
+  if (e.code === 'Escape' && jumpOpen) { closeJump(); return; }
+  if (e.code !== 'Space') return;
+  e.preventDefault();               // 스페이스 스크롤 차단
+  if (e.repeat) return;             // 키 반복 무시
+  // 멈춘 화면에는 겨냥할 음표가 없고, 모달이 열려 있으면 판정용 키가 칩을 눌러
+  // 의도하지 않은 이동을 일으킨다. 둘 다 삼킨다.
+  if (paused || jumpOpen) return;
+  if (state === S.PLAY)  { handleHit(audio.currentTime); return; }
+  if (state === S.DEMO) {
+    // 데모 입력은 무시한다. 다만 앞 레벨의 마지막 음표를 늦게 친 입력이 레벨 경계를 넘어
+    // 다음 레벨 데모 구간에 도착할 수 있다 — 그 음표는 이미 Miss 로 계상됐으므로
+    // 피드백만 주고 벌점은 더하지 않는다. PLAY 쪽 「늦은 쪽 흡수」와 대칭이다.
+    if (lastMissWin && audio.currentTime - lastMissTime <= lastMissWin.absorb) setFeedback('miss');
+    return;
+  }
+  if (state === S.READY) { document.getElementById('btnStart')?.click(); return; }
+  // 결과 직후의 입력은 마지막 음표를 늦게 친 것일 수 있다. 점수를 보지도 못하고
+  // 넘어가지 않도록 잠깐(RESULT_ARM_SEC) 무시한다.
+  if (state === S.RESULT && audio && audio.currentTime >= spaceArmAt) {
+    document.getElementById('btnNext')?.click();
+  }
+});
+
+/* =====================================================================
+   5. 트랜스포트 (일시정지·재생·다시하기·바로가기)
+   ===================================================================== */
+
+/**
+ * 재생·일시정지 버튼은 같은 자리를 쓰고 배타적으로 노출된다 — 지금 무엇을 할 수 있는지가
+ * 버튼 하나로 읽혀야 한다. 상태가 바뀌는 지점에서 이 함수 하나만 부른다.
+ */
+function syncTransport() {
+  const running = !!session && (state === S.DEMO || state === S.PLAY) && !paused;
+  $btnPause.hidden = !running;
+  $btnPlay.hidden = running;
+  // RESULT 에는 이어서 칠 것이 남아 있지 않다. 자리를 비우지 않고 흐리게 남기는 편이
+  // 버튼이 사라지고 나타나는 것보다 덜 놀랍다 (다음 단계로는 오버레이 버튼으로 간다).
+  $btnPlay.disabled = state === S.RESULT;
+}
+
+/**
+ * 일시정지 — AudioContext.suspend() 로 시간축 자체를 멈춘다. 게임의 모든 시각 판단이
+ * currentTime 하나에서 나오므로 악보·하이라이트·진행 바·판정·클릭음 예약이 한꺼번에 얼고,
+ * resume() 하면 정지했던 지점에서 그대로 이어진다. 시간축을 옮기는 리베이스가 필요 없다.
+ *
+ * suspend() 는 비동기라 실제로 멈추기까지 currentTime 이 수 ms 흐른다. 그래서 paused 를
+ * 동기적으로 먼저 세워 frame() 과 입력 판정을 그 창에서 빼둔다.
+ */
+function setPaused(on) {
+  if (!session || state === S.RESULT || paused === on) return;
+  paused = on;
+  if (audio) on ? audio.suspend() : audio.resume();
+  if (on) $phase.textContent = '일시정지';
+  syncTransport();
+}
+
+$btnPlay.onclick = () => {
+  if (state === S.READY) { startSession(); return; }   // READY 에서는 재생 = 시작
+  setPaused(false);
+};
+$btnPause.onclick = () => setPaused(true);
+// 되감기는 실수로 눌리는 버튼이라 곧바로 흐르면 마음을 다시 잡을 틈이 없다 — 정지 상태로 들어간다
+$btnRestart.onclick = () => startSession(0, true);
+$btnJump.onclick = () => openJump();
+
+/* ── 바로가기 모달 ──────────────────────────────────── */
+
+/** 목록은 검증을 통과한 stages 로 만든다 — 고를 수 없는 레벨이 보이면 안 된다 */
+function buildJumpList() {
+  $jumpBody.innerHTML = stages.map((st, si) => `
+    <div class="jumpStage">
+      <div class="jumpStageName">${st.stage}단계 ${st.title}</div>
+      <div class="jumpLevels">
+        ${st.levels.map((lv, li) =>
+          `<button class="jumpChip" type="button" data-si="${si}" data-li="${li}">${st.stage}-${lv.no}</button>`
+        ).join('')}
+      </div>
+    </div>`).join('');
+  $jumpBody.querySelectorAll('.jumpChip').forEach(el => {
+    el.onclick = () => {
+      closeJump();
+      stageIdx = Number(el.dataset.si);
+      startSession(Number(el.dataset.li), true);   // 이동 후 기본은 일시정지
+    };
+  });
+}
+
+function openJump() {
+  // 목록을 고르는 동안 음표가 지나가 Miss 가 쌓이면 그 세션은 이미 망가진다
+  setPaused(true);
+  // 어디에 있었는지 모른 채 고르면 되돌아올 수 없다
+  $jumpBody.querySelectorAll('.jumpChip').forEach(el => {
+    el.classList.toggle('current',
+      Number(el.dataset.si) === stageIdx && Number(el.dataset.li) === levelIdx);
+  });
+  jumpOpen = true;
+  $jumpModal.hidden = false;
+  // 셀렉터 목록(`.a, .b`)은 문서 순서상 첫 요소를 주므로 현재 칸을 따로 먼저 찾는다
+  ($jumpBody.querySelector('.jumpChip.current') || $jumpBody.querySelector('.jumpChip'))?.focus();
+}
+
+/** 닫아도 일시정지는 풀지 않는다 — 흐름을 다시 시작하는 것은 재생 버튼 하나뿐이다 */
+function closeJump() {
+  jumpOpen = false;
+  $jumpModal.hidden = true;
+  $btnJump.focus();
+}
+
+document.getElementById('btnJumpClose').onclick = closeJump;
+// 배경(카드 밖) 클릭으로 닫기
+$jumpModal.addEventListener('click', e => { if (e.target === $jumpModal) closeJump(); });
+
+/* ── 오버레이 ───────────────────────────────────────── */
+function hideOverlay() {
+  $overlay.className = 'transparent';
+  $overlay.innerHTML = '';
+}
+
+function showReady() {
+  state = S.READY;
+  session = null;
+  paused = false;
+  cellEls.forEach(el => el.classList.remove('active'));
+  drawScore();
+  resetProgress();
+  $phase.textContent = '준비';
+  syncTransport();
+  $overlay.className = '';
+  $overlay.innerHTML = `
+    <h1>rhythmGod</h1>
+    <p>사분면을 좌상 → 우상 → 좌하 → 우하 순으로 읽습니다.<br>
+       리듬을 <b>두 번</b> 들려준 뒤, 이어지는 <b>두 마디</b>를 <b>스페이스바</b>로 직접 쳐보세요.</p>
+    <div class="btnRow"><button class="primary" id="btnStart">${rg.autoplay ? '자동연주 시작' : '<b>SPACE BAR</b> 시작'}</button></div>`;
+  // 함수를 그대로 넘기면 MouseEvent 가 fromLevel 인자로 들어간다 — 반드시 감싼다
+  document.getElementById('btnStart').onclick = () => startSession();
+}
+
+/**
+ * 정확도 → 점수 구간 클래스. 막대와 종합 숫자가 이 하나를 같이 쓴다 —
+ * 임계값이 두 군데로 갈라지면 언젠가 막대와 종합의 색이 어긋난다.
+ */
+function scoreBand(acc) {
+  if (acc >= 90) return 'sc-great';
+  if (acc >= 70) return 'sc-good';
+  if (acc >= 30) return 'sc-mid';
+  return 'sc-bad';
+}
+
+/** 레벨 하나의 정확도(%). 오타는 분모에 넣어 자연스럽게 벌점이 가게 한다. */
+function levelAccuracy(l) {
+  const s = levelStats[l];
+  const total = notes.filter(n => n.lvl === l).length;
+  return total ? (s.perfect + s.good * 0.5) / (total + s.extra) * 100 : 100;
+}
+
+function showStageResult() {
+  state = S.RESULT;
+  cellEls.forEach(el => el.classList.remove('active'));
+  resetProgress();
+  $phase.textContent = '결과';
+  setFeedback('');
+  syncTransport();
+  spaceArmAt = audio.currentTime + RESULT_ARM_SEC;
+
+  // 실제로 친 레벨만 집계한다. 바로가기로 3-7 부터 시작했다면 3-7~3-12 만 결과가 된다.
+  const played = stage().levels.map((_, l) => l).filter(l => l >= session.startLevel);
+  const accs = played.map(l => levelAccuracy(l));
+  // 음표 수로 합산하지 않고 정확도의 평균을 쓴다 — 학습자에게는 레벨 하나하나가
+  // 같은 크기의 과제이므로 16분음표가 많은 레벨 하나가 단계 점수를 좌우해서는 안 된다.
+  const overall = accs.reduce((a, b) => a + b, 0) / accs.length;
+  const sum = k => played.reduce((a, l) => a + levelStats[l][k], 0);
+  const isLast = stageIdx >= stages.length - 1;
+  const from = session.startLevel;
+  const scope = from > 0
+    ? `${stage().stage}-${stage().levels[from].no}부터 ${accs.length}레벨 평균`
+    : `${accs.length}레벨 평균`;
+
+  $overlay.className = '';
+  $overlay.innerHTML = `
+    <div id="accuracy" class="${scoreBand(overall)}">${overall.toFixed(1)}%</div>
+    <p>${stage().stage}단계 ${stage().title} — ${scope}</p>
+    <div id="scoreStrip">
+      ${played.map((l, i) => `
+        <div class="scBar ${scoreBand(accs[i])}" title="${stage().stage}-${stage().levels[l].no} · ${accs[i].toFixed(1)}%">
+          <span class="pct">${Math.round(accs[i])}</span>
+          <span class="track"><span class="fill" style="height:${accs[i]}%"></span></span>
+          <span class="no">${stage().levels[l].no}</span>
+        </div>`
+      ).join('')}
+    </div>
+    <div id="totals">Perfect ${sum('perfect')} · Good ${sum('good')} · Miss ${sum('miss')} · 오타 ${sum('extra')}</div>
+    <div class="btnRow">
+      <button class="primary" id="btnNext"><b>SPACE BAR</b> ${isLast ? '처음으로' : '다음단계'}</button>
+      <button id="btnRetry">다시하기</button>
+    </div>`;
+  // 다시하기는 같은 단계의 1레벨부터다 (startSession 이 levelIdx 를 0으로 되돌린다)
+  document.getElementById('btnRetry').onclick = () => startSession();
+  document.getElementById('btnNext').onclick = () => {
+    stageIdx = isLast ? 0 : stageIdx + 1;
+    // 템포는 손대지 않는다 — 사용자가 정한 값이 다음 단계로 그대로 이어진다
+    startSession();
+  };
+
+  if (rg.autoplay) {
+    console.log(`[자동연주] ${stage().stage}단계 ${stage().title} — 종합 ${overall.toFixed(1)}%`,
+      accs.map((a, i) => `${stage().stage}-${stage().levels[played[i]].no}:${a.toFixed(1)}%`).join(' '));
+    if (!isLast) setTimeout(() => document.getElementById('btnNext').click(), 400);
+    else console.log('[자동연주] 전 단계 완료');
+  }
+}
+
+/* ── 템포 슬라이더 ──────────────────────────────────── */
+
+/**
+ * 진행 중 템포 변경 — 세션을 다시 시작하지 않고 현재 박 위치를 보존한 채 시간축만 다시 잡는다.
+ * beat 이 보존되므로 하이라이트(lastCell)와 진행 바(lastBarBeat)는 손대지 않아도 이어진다.
+ */
+function rebaseTempo(newBpm) {
+  const t = audio.currentTime;
+  // 기준을 단계 시작으로 잡아야 아직 오지 않은 레벨들의 시각까지 한꺼번에 따라온다
+  const beat = (t - session.stageStart) / session.secPerBeat;   // 이 값이 보존 대상
+  const secPerBeat = 60 / newBpm;
+  const measure = secPerBeat * BEATS_PER_MEASURE;
+  const levelSpan = (DEMO_REPEATS + PLAY_REPEATS) * measure;
+  const stageStart = t - beat * secPerBeat;
+  // startLevel 을 빠뜨리면 중간 레벨부터 시작한 세션이 템포 변경 순간에 처음 레벨로 되감긴다
+  const startLevel = session.startLevel;
+  session = {
+    secPerBeat, measure, levelSpan, stageStart, startLevel,
+    stageEnd: stageStart + (stage().levels.length - startLevel) * levelSpan,
+  };
+
+  buildSchedule(t);                     // 아직 울리지 않은 클릭음만 새 템포로 다시 예약
+  // 이미 판정된 음표는 그대로 두고 남은 음표의 목표 시각만 옮긴다.
+  // n.lvl·n.rep 을 빼먹으면 뒤 레벨이나 둘째 테스트 마디의 음표가 앞으로 끌려온다.
+  // 템포를 크게 올리면 목표 시각이 과거로 밀려 곧바로 Miss 가 되는데,
+  // 그 박을 이미 지나쳤다는 뜻이므로 의도된 동작이다.
+  for (const n of notes) {
+    if (!n.judged) n.time = playStartOf(n.lvl) + n.rep * measure + n.ev.beat * secPerBeat;
+  }
+  applyWindows();                       // 음표 간격이 바뀌었으므로 판정 창도 다시 잡는다
+}
+
+$bpm.addEventListener('input', () => {
+  bpm = Number($bpm.value);
+  $bpmVal.textContent = bpm;
+  // 진행 중이면 그 자리에서 반영하고, READY·RESULT 에서는 값만 저장한다.
+  // 결과를 보는 중에 슬라이더를 만졌다고 방금 낸 점수가 사라져서는 안 된다.
+  if (state === S.DEMO || state === S.PLAY) rebaseTempo(bpm);
+});
+
+/* ── 난이도 셀렉터 ──────────────────────────────────── */
+// 템포와 같은 규칙. 진행 중이면 판정 창만 다시 잡고, 아니면 값만 바꾸고 화면에 머문다.
+$difficulty.addEventListener('change', () => {
+  difficulty = $difficulty.value;
+  if (state === S.DEMO || state === S.PLAY) applyWindows();
+});
+
+/* ── 시작 ───────────────────────────────────────────── */
+if (!stages.length) {
+  $overlay.className = '';
+  $overlay.innerHTML = '<h1>단계가 없습니다</h1><p>콘솔의 검증 경고를 확인하세요.</p>';
+  // 갈 곳도 시작할 것도 없다
+  [$btnPlay, $btnPause, $btnRestart, $btnJump].forEach(b => { b.disabled = true; });
+} else {
+  buildJumpList();
+  // 슬라이더는 상수 쪽에 맞춘다 (HTML 의 value 나 새로고침 시 브라우저 복원값보다 상수가 우선)
+  $bpm.value = bpm; $bpmVal.textContent = bpm;
+  // 난이도는 반대다 — 새로고침 시 브라우저가 셀렉트 값을 복원하므로 상태를 화면 쪽에 맞춘다
+  difficulty = DIFFICULTIES[$difficulty.value] ? $difficulty.value : 'easy';
+  $difficulty.value = difficulty;
+  showReady();
+  // 브라우저 자동재생 정책상 AudioContext는 사용자 클릭이 있어야 시작된다.
+  // 자동연주 모드도 [자동연주 시작]을 한 번 눌러야 하고, 이후 전 단계가 자동 진행된다.
+  if (rg.autoplay) console.log('[자동연주] [자동연주 시작]을 누르세요 — 모든 레벨이 Perfect 100%여야 정상');
+}
+
+/* 개발용 진단 — 검증을 통과한 전 단계·전 레벨의 패턴과 음표 수를 한눈에 본다 */
+rg.dump = () => {
+  for (const st of stages) {
+    console.log(`${st.stage}단계 ${st.title} (${st.levels.length}레벨)`);
+    for (const lv of st.levels) {
+      const n = lv.parsed.events.filter(e => !e.rest).length;
+      console.log(`  ${st.stage}-${lv.no}  ${lv.pattern.padEnd(24)} 음표 ${n}개`);
+    }
+  }
+};
+</script>
+</body>
+</html>
